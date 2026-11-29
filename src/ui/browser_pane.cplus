@@ -1,9 +1,9 @@
 // src/ui/browser_pane.cplus — built-in Browser pane in the conversation inspector.
 //
-// Provides an isolated (non-persistent) native WKWebView (`facet/web` +
-// `facet/web_driver`) with Back / Forward / Reload, an address bar, an agent
-// Take Over banner, and a document-start script that captures console logs,
-// uncaught errors, and failed fetch requests for the `desk420-browser` MCP server.
+// Each open tab owns a dedicated isolated (non-persistent) native WKWebView
+// (`facet/web` + `facet/web_driver`) so switching tabs preserves form state,
+// JavaScript state, and Back / Forward navigation history, and concurrent
+// conversations never share or inspect each other's pages.
 
 import "events/events" as events;
 import "facet/component" as component;
@@ -21,6 +21,7 @@ import "facet/web_driver" as web_driver;
 import "flex_layout/flex_layout" as flex;
 import "json/json" as json;
 import "stdlib/option" as option;
+import "stdlib/result" as result;
 import "stdlib/text" as text;
 import "stdlib/vec" as vec;
 
@@ -59,11 +60,28 @@ fn normalize_url(raw: str) -> text::Text {
 const EV_SHOW_BROWSER_TAB: str = "desk420.chat.show_browser_tab";
 
 struct BrowserTab {
+    id: u64,
     title: text::Text,
     url: text::Text,
+    has_page: bool,
+    loading: bool,
+    hook_installed: bool,
+    // Empty for user-created tabs; non-empty when owned by an agent conversation.
+    owner_session: text::Text,
+    agent_driving: bool,
+    taken_over: bool,
+}
+
+struct _SessionTabFocus {
+    session_id: text::Text,
+    tab_id: u64,
 }
 
 const MAX_TAB_SLOTS: usize = 6 as usize;
+
+fn _web_key(tab_id: u64) -> text::Text {
+    return "web:view:${tab_id}";
+}
 
 fn _tab_label_for(title: str, url: str) -> text::Text {
     if title != "" { return text::from_str(title); }
@@ -84,60 +102,300 @@ fn _tab_label_for(title: str, url: str) -> text::Text {
 }
 
 // Module-private browser state so MCP tools, deep links, and chat cards can
-// drive the singleton browser pane without holding a raw `*BrowserPane`.
+// drive tabs safely on the main thread without holding a raw `*BrowserPane`.
 struct _BrowserState {
     mounted: bool,
+    next_tab_id: u64,
     tabs: vec::Vec[BrowserTab],
     active_tab: usize,
-    current_url: text::Text,
-    has_page: bool,
-    loading: bool,
-    agent_driving: bool,
-    taken_over: bool,
-    hook_installed: bool,
+    foreground_session: text::Text,
+    session_focus: vec::Vec[_SessionTabFocus],
 }
 
 static _STATE_LIVE: bool = false;
 static _STATE: _BrowserState = #zero::[_BrowserState]();
 
+fn _make_tab(id: u64, url: str = "", owner_session: str = "") -> BrowserTab {
+    return BrowserTab {
+        id: id,
+        title: if url == "" { text::from_str("New Tab") } else { _tab_label_for("", url) },
+        url: text::from_str(url),
+        has_page: url != "",
+        loading: false,
+        hook_installed: false,
+        owner_session: text::from_str(owner_session),
+        agent_driving: owner_session != "",
+        taken_over: false,
+    };
+}
+
 fn _ensure_state() {
     if !_STATE_LIVE {
         var init_tabs: vec::Vec[BrowserTab] = vec::new::[BrowserTab]();
-        let _ = init_tabs.append(BrowserTab { title: text::from_str("New Tab"), url: text::from_str("") });
+        let _ = init_tabs.append(_make_tab(1 as u64));
         _STATE = _BrowserState {
             mounted: false,
+            next_tab_id: 2 as u64,
             tabs: init_tabs,
             active_tab: 0 as usize,
-            current_url: text::from_str(""),
-            has_page: false,
-            loading: false,
-            agent_driving: false,
-            taken_over: false,
-            hook_installed: false,
+            foreground_session: text::from_str(""),
+            session_focus: vec::new::[_SessionTabFocus](),
         };
         _STATE_LIVE = true;
     }
 }
 
-fn _ensure_hook() {
+fn _alloc_tab_id() -> u64 {
+    let id: u64 = _STATE.next_tab_id;
+    _STATE.next_tab_id = _STATE.next_tab_id +% (1 as u64);
+    return id;
+}
+
+fn _tab_index_by_id(tab_id: u64) -> option::Option[usize] {
+    var i: usize = 0 as usize;
+    while i < _STATE.tabs.count() {
+        if let option::Option::Some(tp) = _STATE.tabs.at_ptr(i) {
+            if (*tp).id == tab_id {
+                return option::Option[usize]::Some(i);
+            }
+        }
+        i = i +% (1 as usize);
+    }
+    return option::Option[usize]::None;
+}
+
+fn _active_tab_id() -> option::Option[u64] {
     _ensure_state();
-    if _STATE.hook_installed { return; }
-    if let option::Option::Some(w) = m_web::find("web:view") {
+    if let option::Option::Some(tp) = _STATE.tabs.at_ptr(_STATE.active_tab) {
+        return option::Option[u64]::Some((*tp).id);
+    }
+    return option::Option[u64]::None;
+}
+
+fn _set_session_focus(sid: str, tab_id: u64) {
+    if sid.is_empty() { return; }
+    var i: usize = 0 as usize;
+    while i < _STATE.session_focus.count() {
+        if let option::Option::Some(fp) = _STATE.session_focus.at_ptr(i) {
+            if (*fp).session_id.equals(sid) {
+                (*fp).tab_id = tab_id;
+                return;
+            }
+        }
+        i = i +% (1 as usize);
+    }
+    let _ = _STATE.session_focus.append(_SessionTabFocus {
+        session_id: text::from_str(sid),
+        tab_id: tab_id,
+    });
+}
+
+fn _get_session_focus(sid: str) -> u64 {
+    if sid.is_empty() { return 0 as u64; }
+    var i: usize = 0 as usize;
+    while i < _STATE.session_focus.count() {
+        if let option::Option::Some(fp) = _STATE.session_focus.at_ptr(i) {
+            if (*fp).session_id.equals(sid) { return (*fp).tab_id; }
+        }
+        i = i +% (1 as usize);
+    }
+    return 0 as u64;
+}
+
+fn _remove_session_focus(sid: str) {
+    var i: usize = 0 as usize;
+    while i < _STATE.session_focus.count() {
+        var hit: bool = false;
+        if let option::Option::Some(fp) = _STATE.session_focus.at_ptr(i) {
+            hit = (*fp).session_id.equals(sid);
+        }
+        if hit {
+            let _ = _STATE.session_focus.remove(at: i);
+            return;
+        }
+        i = i +% (1 as usize);
+    }
+}
+
+// Resolve the active tab index owned by `sid`, preferring its recorded focus
+// tab and falling back to the most recent tab owned by `sid`. Never returns
+// a user tab or another conversation's tab.
+fn _session_tab_index(sid: str) -> option::Option[usize] {
+    _ensure_state();
+    if sid.is_empty() { return option::Option[usize]::None; }
+    let focused_id: u64 = _get_session_focus(sid);
+    if focused_id != (0 as u64) {
+        if let option::Option::Some(idx) = _tab_index_by_id(focused_id) {
+            if let option::Option::Some(tp) = _STATE.tabs.at_ptr(idx) {
+                if (*tp).owner_session.equals(sid) {
+                    return option::Option[usize]::Some(idx);
+                }
+            }
+        }
+    }
+    var found: option::Option[usize] = option::Option[usize]::None;
+    var i: usize = 0 as usize;
+    while i < _STATE.tabs.count() {
+        if let option::Option::Some(tp) = _STATE.tabs.at_ptr(i) {
+            if (*tp).owner_session.equals(sid) {
+                found = option::Option[usize]::Some(i);
+            }
+        }
+        i = i +% (1 as usize);
+    }
+    return found;
+}
+
+fn _tab_id_from_web_sender(sender: *u8) -> option::Option[u64] {
+    let k: text::Text = component::key_of(sender);
+    let kv: str = k.view();
+    let pref: str = "web:view:";
+    if !kv.has_prefix(pref) { return option::Option[u64]::None; }
+    guard let option::Option::Some(rest) = kv.slice(from: pref.count(), to: kv.count()) else {
+        return option::Option[u64]::None;
+    };
+    guard let option::Option::Some(n) = rest.to_i64() else { return option::Option[u64]::None; };
+    if n <= (0 as i64) { return option::Option[u64]::None; }
+    return option::Option[u64]::Some(n as u64);
+}
+
+fn _on_web_navigating(sender: *u8, _ctx: *u8) {
+    _ensure_state();
+    guard let option::Option::Some(tid) = _tab_id_from_web_sender(sender) else { return; };
+    guard let option::Option::Some(idx) = _tab_index_by_id(tid) else { return; };
+    if let option::Option::Some(tp) = _STATE.tabs.at_ptr(idx) {
+        (*tp).loading = true;
+    }
+    if idx == _STATE.active_tab {
+        _sync_view();
+    }
+}
+
+fn _on_web_navigated(sender: *u8, _ctx: *u8) {
+    _ensure_state();
+    guard let option::Option::Some(tid) = _tab_id_from_web_sender(sender) else { return; };
+    guard let option::Option::Some(idx) = _tab_index_by_id(tid) else { return; };
+    let wk: text::Text = _web_key(tid);
+    var cur_url: text::Text = text::from_str("");
+    var cur_title: text::Text = text::from_str("");
+    if let option::Option::Some(w) = m_web::find(wk.view()) {
+        let live: text::Text = web_driver::current_url(w.node());
+        if !live.is_empty() {
+            cur_url = live;
+        } else {
+            cur_url = text::from_str(w.source());
+        }
+        cur_title = web_driver::current_title(w.node());
+    }
+    if let option::Option::Some(tp) = _STATE.tabs.at_ptr(idx) {
+        (*tp).loading = false;
+        if !cur_url.is_empty() {
+            (*tp).url = cur_url.clone();
+            (*tp).has_page = true;
+        }
+        if !cur_title.is_empty() {
+            (*tp).title = cur_title;
+        }
+    }
+    if idx == _STATE.active_tab {
+        if !cur_url.is_empty() {
+            if let option::Option::Some(tf) = m_text_field::find("web:url") {
+                if !tf.is_focused() {
+                    let _tf: m_text_field::TextField = tf.set_text(cur_url.view());
+                }
+            }
+        }
+        _sync_view();
+    }
+}
+
+fn _mount_web_for_tab(tab_id: u64) {
+    if !_STATE.mounted { return; }
+    let wk: text::Text = _web_key(tab_id);
+    if let option::Option::Some(_) = m_web::find(wk.view()) { return; }
+    let stage: *core::Node = mount::node("web:stage");
+    if stage.is_null() { return; }
+    // Give EVERY tab's WKWebView its own fresh non-persistent WKWebsiteDataStore
+    // so tabs never share cookies, logins, or storage with Safari or each other.
+    web_driver::set_next_non_persistent(true);
+    var wnode: core::Node = m_web::web(
+        "",
+        key: wk.view(),
+        on_navigating: _on_web_navigating,
+        on_navigated: _on_web_navigated,
+    );
+    wnode.set_grow(1.0f64);
+    wnode.set_shrink(1.0f64);
+    let _ok: bool = mount::add_child(stage, wnode);
+}
+
+fn _ensure_hook_for(idx: usize) {
+    _ensure_state();
+    guard let option::Option::Some(tp) = _STATE.tabs.at_ptr(idx) else { return; };
+    if (*tp).hook_installed { return; }
+    let tid: u64 = (*tp).id;
+    let wk: text::Text = _web_key(tid);
+    if let option::Option::Some(w) = m_web::find(wk.view()) {
         let wn: *core::Node = w.node();
         if wn.is_not_null() && core::native(wn).is_not_null() {
             web_driver::add_user_script(wn, CONSOLE_CAPTURE_JS);
-            _STATE.hook_installed = true;
+            if let option::Option::Some(tp2) = _STATE.tabs.at_ptr(idx) {
+                (*tp2).hook_installed = true;
+            }
         }
+    }
+}
+
+fn _ensure_all_tab_views() {
+    if !_STATE.mounted { return; }
+    var i: usize = 0 as usize;
+    while i < _STATE.tabs.count() {
+        var tid: u64 = 0 as u64;
+        if let option::Option::Some(tp) = _STATE.tabs.at_ptr(i) {
+            tid = (*tp).id;
+        }
+        if tid != (0 as u64) {
+            _mount_web_for_tab(tid);
+            _ensure_hook_for(i);
+        }
+        i = i +% (1 as usize);
     }
 }
 
 fn _sync_view() {
     _ensure_state();
-    _ensure_hook();
-    style::show("browser:empty", !_STATE.has_page);
-    style::show("web:view", _STATE.has_page);
-    style::show("web:agent_bar", _STATE.agent_driving || _STATE.taken_over);
-    if _STATE.taken_over {
+    _ensure_all_tab_views();
+
+    var active_has_page: bool = false;
+    var active_driving: bool = false;
+    var active_taken_over: bool = false;
+    var active_id: u64 = 0 as u64;
+    if let option::Option::Some(tp) = _STATE.tabs.at_ptr(_STATE.active_tab) {
+        active_has_page = (*tp).has_page;
+        active_driving = (*tp).agent_driving;
+        active_taken_over = (*tp).taken_over;
+        active_id = (*tp).id;
+    }
+
+    style::show("browser:empty", !active_has_page);
+    style::show("web:stage", active_has_page);
+    var vi: usize = 0 as usize;
+    while vi < _STATE.tabs.count() {
+        var tid: u64 = 0 as u64;
+        var has_p: bool = false;
+        if let option::Option::Some(tp) = _STATE.tabs.at_ptr(vi) {
+            tid = (*tp).id;
+            has_p = (*tp).has_page;
+        }
+        if tid != (0 as u64) {
+            let wk: text::Text = _web_key(tid);
+            style::show(wk.view(), vi == _STATE.active_tab && has_p);
+        }
+        vi = vi +% (1 as usize);
+    }
+
+    style::show("web:agent_bar", active_driving || active_taken_over);
+    if active_taken_over {
         style::set_label("web:agent_label", "You took over — Grok paused");
         if let option::Option::Some(btn) = m_text_button::find("web:takeover") {
             let _b: m_text_button::TextButton = btn.set_title("Hand back");
@@ -148,8 +406,8 @@ fn _sync_view() {
         if let option::Option::Some(dn) = mount::find("web:agent_dot") {
             core::set_background_color(dn, style::muted());
         }
-    } else if _STATE.agent_driving {
-        style::set_label("web:agent_label", "Grok is driving this page");
+    } else if active_driving {
+        style::set_label("web:agent_label", "Grok is driving this tab");
         if let option::Option::Some(btn) = m_text_button::find("web:takeover") {
             let _b: m_text_button::TextButton = btn.set_title("Take over");
         }
@@ -160,11 +418,15 @@ fn _sync_view() {
             core::set_background_color(dn, style::lime());
         }
     }
+
     var can_back: bool = false;
     var can_fwd: bool = false;
-    if let option::Option::Some(w) = m_web::find("web:view") {
-        can_back = w.can_go_back();
-        can_fwd = w.can_go_forward();
+    if active_id != (0 as u64) {
+        let wk: text::Text = _web_key(active_id);
+        if let option::Option::Some(w) = m_web::find(wk.view()) {
+            can_back = w.can_go_back();
+            can_fwd = w.can_go_forward();
+        }
     }
     if let option::Option::Some(sym) = m_symbol::find("web:back:sym") {
         let _s: m_symbol::Symbol = sym.set_color(if can_back { style::ink() } else { style::faint() });
@@ -172,6 +434,7 @@ fn _sync_view() {
     if let option::Option::Some(sym) = m_symbol::find("web:forward:sym") {
         let _s: m_symbol::Symbol = sym.set_color(if can_fwd { style::ink() } else { style::faint() });
     }
+
     var ti: usize = 0 as usize;
     while ti < MAX_TAB_SLOTS {
         let tk: text::Text = "web:tab:${ti}";
@@ -195,48 +458,62 @@ fn _sync_view() {
     style::show("web:tab_new", _STATE.tabs.count() < MAX_TAB_SLOTS);
 }
 
-fn _save_active_tab() {
-    _ensure_state();
+fn _sync_address_bar() {
+    var url: text::Text = text::from_str("");
     if let option::Option::Some(tp) = _STATE.tabs.at_ptr(_STATE.active_tab) {
-        (*tp).url = _STATE.current_url.clone();
-        if !_STATE.loading {
-            if let option::Option::Some(w) = m_web::find("web:view") {
-                let t: text::Text = web_driver::current_title(w.node());
-                if !t.is_empty() { (*tp).title = t; }
+        url = (*tp).url.clone();
+    }
+    if let option::Option::Some(tf) = m_text_field::find("web:url") {
+        let _tf: m_text_field::TextField = tf.set_text(url.view());
+    }
+}
+
+fn _refresh_tab_title(idx: usize) {
+    _ensure_state();
+    guard let option::Option::Some(tp) = _STATE.tabs.at_ptr(idx) else { return; };
+    if (*tp).loading { return; }
+    let tid: u64 = (*tp).id;
+    let wk: text::Text = _web_key(tid);
+    if let option::Option::Some(w) = m_web::find(wk.view()) {
+        let t: text::Text = web_driver::current_title(w.node());
+        if !t.is_empty() {
+            if let option::Option::Some(tp2) = _STATE.tabs.at_ptr(idx) {
+                (*tp2).title = t;
             }
         }
     }
 }
 
-fn _open_url_in_active_tab(raw_url: str) {
+fn _load_url_in_tab(idx: usize, raw_url: str) {
     _ensure_state();
+    if idx >= _STATE.tabs.count() { return; }
     let url: text::Text = normalize_url(raw_url);
     if url.is_empty() { return; }
-    _ensure_hook();
-    _STATE.current_url = url.clone();
-    _STATE.has_page = true;
-    _STATE.loading = true;
-    if let option::Option::Some(tp) = _STATE.tabs.at_ptr(_STATE.active_tab) {
+    var tid: u64 = 0 as u64;
+    if let option::Option::Some(tp) = _STATE.tabs.at_ptr(idx) {
+        tid = (*tp).id;
         (*tp).url = url.clone();
         (*tp).title = _tab_label_for("", url.view());
+        (*tp).has_page = true;
+        (*tp).loading = true;
     }
-    if let option::Option::Some(tf) = m_text_field::find("web:url") {
-        let _tf: m_text_field::TextField = tf.set_text(url.view());
+    if tid != (0 as u64) {
+        _mount_web_for_tab(tid);
+        _ensure_hook_for(idx);
+        let wk: text::Text = _web_key(tid);
+        if let option::Option::Some(w) = m_web::find(wk.view()) {
+            let _w: m_web::Web = w.set_source(url.view());
+        }
     }
-    if let option::Option::Some(w) = m_web::find("web:view") {
-        let _w: m_web::Web = w.set_source(url.view());
+    if idx == _STATE.active_tab {
+        _sync_address_bar();
     }
     _sync_view();
 }
 
-fn _reset_to_empty() {
-    _STATE.current_url = text::from_str("");
-    _STATE.has_page = false;
-    _STATE.loading = false;
-    if let option::Option::Some(tf) = m_text_field::find("web:url") {
-        let _tf: m_text_field::TextField = tf.set_text("");
-    }
-    _sync_view();
+fn _open_url_in_active_tab(raw_url: str) {
+    _ensure_state();
+    _load_url_in_tab(_STATE.active_tab, raw_url);
 }
 
 fn _show_browser_tab() {
@@ -244,71 +521,92 @@ fn _show_browser_tab() {
     events::emit(EV_SHOW_BROWSER_TAB);
 }
 
+// Switch to tab `idx` WITHOUT reloading its WKWebView so form state, JS
+// memory, scroll position, and Back/Forward history are preserved intact.
 fn _select_tab(idx: usize) {
     _ensure_state();
     if idx >= _STATE.tabs.count() { return; }
-    _save_active_tab();
+    _refresh_tab_title(_STATE.active_tab);
     _STATE.active_tab = idx;
-    var next_url: text::Text = text::from_str("");
-    if let option::Option::Some(tp) = _STATE.tabs.at_ptr(idx) {
-        next_url = (*tp).url.clone();
-    }
-    if next_url.is_empty() {
-        _reset_to_empty();
-    } else {
-        _open_url_in_active_tab(next_url.view());
-    }
+    _sync_address_bar();
+    _sync_view();
 }
 
-fn _new_tab(raw_url: str = "") {
+fn _new_tab(raw_url: str = "", owner_session: str = "", activate: bool = true) -> option::Option[usize] {
     _ensure_state();
     if _STATE.tabs.count() >= MAX_TAB_SLOTS {
-        if raw_url != "" { _open_url_in_active_tab(raw_url); }
-        return;
+        if owner_session == "" && raw_url != "" {
+            _open_url_in_active_tab(raw_url);
+            return option::Option[usize]::Some(_STATE.active_tab);
+        }
+        return option::Option[usize]::None;
     }
-    _save_active_tab();
+    _refresh_tab_title(_STATE.active_tab);
     let norm: text::Text = normalize_url(raw_url);
-    let _ = _STATE.tabs.append(BrowserTab { title: text::from_str("New Tab"), url: norm.clone() });
-    _STATE.active_tab = _STATE.tabs.count() -% (1 as usize);
-    if norm.is_empty() {
-        _reset_to_empty();
-    } else {
-        _open_url_in_active_tab(norm.view());
+    let tid: u64 = _alloc_tab_id();
+    let _ = _STATE.tabs.append(_make_tab(tid, url: "", owner_session: owner_session));
+    let new_idx: usize = _STATE.tabs.count() -% (1 as usize);
+    if owner_session != "" {
+        _set_session_focus(owner_session, tid);
     }
+    _mount_web_for_tab(tid);
+    if activate {
+        _STATE.active_tab = new_idx;
+    }
+    if !norm.is_empty() {
+        _load_url_in_tab(new_idx, norm.view());
+    } else {
+        if activate { _sync_address_bar(); }
+        _sync_view();
+    }
+    return option::Option[usize]::Some(new_idx);
 }
 
 fn _close_tab(idx: usize) {
     _ensure_state();
-    if _STATE.tabs.count() <= (1 as usize) || idx >= _STATE.tabs.count() { return; }
+    if idx >= _STATE.tabs.count() { return; }
+    if _STATE.tabs.count() <= (1 as usize) { return; }
+    var removed_id: u64 = 0 as u64;
+    if let option::Option::Some(tp) = _STATE.tabs.at_ptr(idx) {
+        removed_id = (*tp).id;
+    }
+    if removed_id != (0 as u64) {
+        let wk: text::Text = _web_key(removed_id);
+        let _gone: bool = mount::remove(wk.view());
+    }
     let _ = _STATE.tabs.remove(at: idx);
     if _STATE.active_tab >= _STATE.tabs.count() {
         _STATE.active_tab = _STATE.tabs.count() -% (1 as usize);
+    } else if idx < _STATE.active_tab {
+        _STATE.active_tab = _STATE.active_tab -% (1 as usize);
     }
-    var next_url: text::Text = text::from_str("");
-    if let option::Option::Some(tp) = _STATE.tabs.at_ptr(_STATE.active_tab) {
-        next_url = (*tp).url.clone();
-    }
-    if next_url.is_empty() {
-        _reset_to_empty();
-    } else {
-        _open_url_in_active_tab(next_url.view());
-    }
+    _sync_address_bar();
+    _sync_view();
 }
 
-fn _tabs_json() -> text::Text {
+fn _session_tabs_json(sid: str) -> text::Text {
     _ensure_state();
-    _save_active_tab();
+    let focused_id: u64 = _get_session_focus(sid);
     var items: vec::Vec[json::Value] = vec::new::[json::Value]();
+    var local_idx: usize = 0 as usize;
     var i: usize = 0 as usize;
     while i < _STATE.tabs.count() {
+        var matches_owner: bool = false;
         if let option::Option::Some(tp) = _STATE.tabs.at_ptr(i) {
-            let lbl: text::Text = _tab_label_for((*tp).title.view(), (*tp).url.view());
-            var obj: vec::Vec[json::Member] = vec::new::[json::Member]();
-            let _ = obj.append(json::Member::new("index", json::Value::number(i as f64)));
-            let _ = obj.append(json::Member::new("active", json::Value::boolean(i == _STATE.active_tab)));
-            let _ = obj.append(json::Member::new("title", json::Value::text(lbl.view())));
-            let _ = obj.append(json::Member::new("url", json::Value::text((*tp).url.view())));
-            let _ = items.append(json::Value::object(obj));
+            matches_owner = (*tp).owner_session.equals(sid);
+        }
+        if matches_owner {
+            _refresh_tab_title(i);
+            if let option::Option::Some(tp) = _STATE.tabs.at_ptr(i) {
+                let lbl: text::Text = _tab_label_for((*tp).title.view(), (*tp).url.view());
+                var obj: vec::Vec[json::Member] = vec::new::[json::Member]();
+                let _ = obj.append(json::Member::new("index", json::Value::number(local_idx as f64)));
+                let _ = obj.append(json::Member::new("active", json::Value::boolean((*tp).id == focused_id)));
+                let _ = obj.append(json::Member::new("title", json::Value::text(lbl.view())));
+                let _ = obj.append(json::Member::new("url", json::Value::text((*tp).url.view())));
+                let _ = items.append(json::Value::object(obj));
+            }
+            local_idx = local_idx +% (1 as usize);
         }
         i = i +% (1 as usize);
     }
@@ -356,9 +654,6 @@ impl BrowserPane {
     }
 
     fn build(ref this) -> core::Node {
-        // Isolate the built-in browser in a non-persistent WKWebsiteDataStore
-        // so it never shares the user's Safari cookies or logins.
-        web_driver::set_next_non_persistent(true);
         return @ui {
             column {
                 hstack(key: "web:tabs") {
@@ -421,7 +716,7 @@ impl BrowserPane {
 
                 hstack(key: "web:agent_bar") {
                     style::dot(7.0f64, style::lime(), key: "web:agent_dot")
-                    label("Grok is driving this page", key: "web:agent_label",
+                    label("Grok is driving this tab", key: "web:agent_label",
                     font_size: 12.0f64,
                     font_weight: vocab::FontWeight::Medium,
                     text_color: style::ink(),
@@ -467,10 +762,9 @@ impl BrowserPane {
                     .gap(10.0f64)
                     .padding(24.0f64)
 
-                web("", key: "web:view",
-                on_navigating: this.on_navigating,
-                on_navigated: this.on_navigated)
-                    .grow(1.0f64)
+                // Dedicated host for per-tab non-persistent WKWebViews (`web:view:<id>`).
+                column(key: "web:stage") {}
+                .grow(1.0f64)
                     .shrink(1.0f64)
             }
             .grow(1.0f64)
@@ -481,8 +775,15 @@ impl BrowserPane {
     fn arm(ref this) {
         _ensure_state();
         _STATE.mounted = true;
-        _STATE.hook_installed = false;
-        _ensure_hook();
+        var i: usize = 0 as usize;
+        while i < _STATE.tabs.count() {
+            if let option::Option::Some(tp) = _STATE.tabs.at_ptr(i) {
+                (*tp).hook_installed = false;
+            }
+            i = i +% (1 as usize);
+        }
+        _ensure_all_tab_views();
+        _sync_address_bar();
         _sync_view();
     }
 
@@ -496,7 +797,7 @@ impl BrowserPane {
     }
 
     fn on_new_tab(ref this, _sender: *u8) -> bool {
-        _new_tab("");
+        let _ = _new_tab("", owner_session: "", activate: true);
         return true;
     }
 
@@ -528,7 +829,9 @@ impl BrowserPane {
 
     fn on_takeover(ref this, _sender: *u8) {
         _ensure_state();
-        _STATE.taken_over = !_STATE.taken_over;
+        if let option::Option::Some(tp) = _STATE.tabs.at_ptr(_STATE.active_tab) {
+            (*tp).taken_over = !(*tp).taken_over;
+        }
         _sync_view();
     }
 
@@ -543,23 +846,31 @@ impl BrowserPane {
     }
 
     fn on_back(ref this, _sender: *u8) -> bool {
-        if let option::Option::Some(w) = m_web::find("web:view") {
-            if w.can_go_back() { let _w: m_web::Web = w.go_back(); }
+        if let option::Option::Some(tid) = _active_tab_id() {
+            let wk: text::Text = _web_key(tid);
+            if let option::Option::Some(w) = m_web::find(wk.view()) {
+                if w.can_go_back() { let _w: m_web::Web = w.go_back(); }
+            }
         }
         return true;
     }
 
     fn on_forward(ref this, _sender: *u8) -> bool {
-        if let option::Option::Some(w) = m_web::find("web:view") {
-            if w.can_go_forward() { let _w: m_web::Web = w.go_forward(); }
+        if let option::Option::Some(tid) = _active_tab_id() {
+            let wk: text::Text = _web_key(tid);
+            if let option::Option::Some(w) = m_web::find(wk.view()) {
+                if w.can_go_forward() { let _w: m_web::Web = w.go_forward(); }
+            }
         }
         return true;
     }
 
     fn on_reload(ref this, _sender: *u8) -> bool {
         _ensure_state();
-        if !_STATE.has_page { return true; }
-        if let option::Option::Some(w) = m_web::find("web:view") {
+        guard let option::Option::Some(tp) = _STATE.tabs.at_ptr(_STATE.active_tab) else { return true; };
+        if !(*tp).has_page { return true; }
+        let wk: text::Text = _web_key((*tp).id);
+        if let option::Option::Some(w) = m_web::find(wk.view()) {
             let _w: m_web::Web = w.reload();
         }
         return true;
@@ -567,47 +878,26 @@ impl BrowserPane {
 
     fn on_open_external(ref this, _sender: *u8) -> bool {
         _ensure_state();
-        if !_STATE.current_url.is_empty() {
-            prefs::open_url(_STATE.current_url.view());
-        }
-        return true;
-    }
-
-    fn on_navigating(ref this, _sender: *u8) {
-        _ensure_state();
-        _STATE.loading = true;
-        _sync_view();
-    }
-
-    fn on_navigated(ref this, _sender: *u8) {
-        _ensure_state();
-        _STATE.loading = false;
-        if let option::Option::Some(w) = m_web::find("web:view") {
-            let live: text::Text = web_driver::current_url(w.node());
-            let cur: str = if !live.is_empty() { live.view() } else { w.source() };
-            if cur != "" {
-                _STATE.current_url = text::from_str(cur);
-                if let option::Option::Some(tf) = m_text_field::find("web:url") {
-                    if !tf.is_focused() {
-                        let _tf: m_text_field::TextField = tf.set_text(cur);
-                    }
-                }
+        if let option::Option::Some(tp) = _STATE.tabs.at_ptr(_STATE.active_tab) {
+            if !(*tp).url.is_empty() {
+                prefs::open_url((*tp).url.view());
             }
         }
-        _sync_view();
+        return true;
     }
 }
 
 // ───────────────────────────── agent driver bridge (main thread) ─────────────────────────────
 
-fn is_taken_over() -> bool {
+fn set_foreground_session(session_id: str) {
     _ensure_state();
-    return _STATE.mounted && _STATE.taken_over;
+    _STATE.foreground_session = text::from_str(session_id);
 }
 
-fn is_loading() -> bool {
+fn _is_foreground_session(session_id: str) -> bool {
     _ensure_state();
-    return _STATE.mounted && _STATE.loading;
+    if _STATE.foreground_session.is_empty() { return true; }
+    return _STATE.foreground_session.equals(session_id);
 }
 
 fn has_active_browser() -> bool {
@@ -615,58 +905,288 @@ fn has_active_browser() -> bool {
     return _STATE.mounted;
 }
 
-fn web_node() -> *core::Node {
-    if let option::Option::Some(w) = m_web::find("web:view") {
+fn agent_is_taken_over(session_id: str) -> bool {
+    _ensure_state();
+    guard let option::Option::Some(idx) = _session_tab_index(session_id) else { return false; };
+    if let option::Option::Some(tp) = _STATE.tabs.at_ptr(idx) {
+        return (*tp).taken_over;
+    }
+    return false;
+}
+
+fn agent_is_loading(session_id: str) -> bool {
+    _ensure_state();
+    if !_STATE.mounted { return false; }
+    guard let option::Option::Some(idx) = _session_tab_index(session_id) else { return false; };
+    if let option::Option::Some(tp) = _STATE.tabs.at_ptr(idx) {
+        return (*tp).loading;
+    }
+    return false;
+}
+
+// Return the WKWebView node strictly owned by `session_id` — NEVER another
+// conversation's tab or a manually opened user tab.
+fn agent_web_node(session_id: str) -> *core::Node {
+    _ensure_state();
+    guard let option::Option::Some(idx) = _session_tab_index(session_id) else {
+        return 0 as *core::Node;
+    };
+    guard let option::Option::Some(tp) = _STATE.tabs.at_ptr(idx) else {
+        return 0 as *core::Node;
+    };
+    let wk: text::Text = _web_key((*tp).id);
+    if let option::Option::Some(w) = m_web::find(wk.view()) {
         return w.node();
     }
     return 0 as *core::Node;
 }
 
-fn show_for_agent() {
+fn show_for_agent(session_id: str) {
     _ensure_state();
+    if !_is_foreground_session(session_id) { return; }
     _show_browser_tab();
-    if _STATE.mounted {
-        _STATE.agent_driving = true;
+    if let option::Option::Some(idx) = _session_tab_index(session_id) {
+        if let option::Option::Some(tp) = _STATE.tabs.at_ptr(idx) {
+            (*tp).agent_driving = true;
+        }
+        if _STATE.active_tab != idx {
+            _STATE.active_tab = idx;
+            _sync_address_bar();
+        }
         _sync_view();
     }
 }
 
-fn agent_open_url(url: str, new_tab: bool = false) {
-    show_for_agent();
-    if _STATE.mounted {
-        if new_tab {
-            _new_tab(url);
-        } else {
-            _open_url_in_active_tab(url);
+// Open `url` inside a tab owned exclusively by `session_id`. Returns "" on
+// success or a refusal reason if taken over or at tab capacity.
+fn agent_open_url(session_id: str, url: str, new_tab: bool = false) -> text::Text {
+    _ensure_state();
+    if session_id.is_empty() {
+        return text::from_str("Browser session is not bound to a conversation.");
+    }
+    let foreground: bool = _is_foreground_session(session_id);
+    let existing: option::Option[usize] = _session_tab_index(session_id);
+
+    if !new_tab {
+        if let option::Option::Some(idx) = existing {
+            if let option::Option::Some(tp) = _STATE.tabs.at_ptr(idx) {
+                if (*tp).taken_over {
+                    return text::from_str("The user took over this Browser tab. Pause and wait for them to hand control back.");
+                }
+                (*tp).agent_driving = true;
+            }
+            if foreground {
+                _show_browser_tab();
+                _STATE.active_tab = idx;
+            }
+            _load_url_in_tab(idx, url);
+            return text::from_str("");
         }
+    }
+
+    // If the sole initial tab is blank and unowned, claim it for this session.
+    var can_claim_blank: bool = false;
+    var blank_id: u64 = 0 as u64;
+    if _STATE.tabs.count() == (1 as usize) {
+        if let option::Option::Some(t0) = _STATE.tabs.at_ptr(0 as usize) {
+            if !(*t0).has_page && (*t0).owner_session.is_empty() {
+                can_claim_blank = true;
+                blank_id = (*t0).id;
+            }
+        }
+    }
+    if can_claim_blank {
+        if let option::Option::Some(t0) = _STATE.tabs.at_ptr(0 as usize) {
+            (*t0).owner_session = text::from_str(session_id);
+            (*t0).agent_driving = true;
+            (*t0).taken_over = false;
+        }
+        _set_session_focus(session_id, blank_id);
+        if foreground {
+            _show_browser_tab();
+            _STATE.active_tab = 0 as usize;
+        }
+        _load_url_in_tab(0 as usize, url);
+        return text::from_str("");
+    }
+
+    if _STATE.tabs.count() < MAX_TAB_SLOTS {
+        if foreground { _show_browser_tab(); }
+        let _ = _new_tab(url, owner_session: session_id, activate: foreground);
+        return text::from_str("");
+    }
+
+    // Tab limit reached: reuse this session's own tab if it has one, NEVER another session's.
+    if let option::Option::Some(idx) = existing {
+        if let option::Option::Some(tp) = _STATE.tabs.at_ptr(idx) {
+            if (*tp).taken_over {
+                return text::from_str("The user took over this Browser tab. Pause and wait for them to hand control back.");
+            }
+            (*tp).agent_driving = true;
+        }
+        if foreground {
+            _show_browser_tab();
+            _STATE.active_tab = idx;
+        }
+        _load_url_in_tab(idx, url);
+        return text::from_str("");
+    }
+    return text::from_str("Browser tab limit reached; close a tab before opening another.");
+}
+
+// Tab operations strictly scoped to tabs owned by `session_id`.
+fn agent_tabs_op(session_id: str, action: str, idx: i64, url: str) -> result::Result[text::Text, text::Text] {
+    _ensure_state();
+    if session_id.is_empty() {
+        return result::Result[text::Text, text::Text]::Err(text::from_str("Browser session is not bound to a conversation."));
+    }
+    let foreground: bool = _is_foreground_session(session_id);
+    if action == "new" {
+        if _STATE.tabs.count() >= MAX_TAB_SLOTS {
+            return result::Result[text::Text, text::Text]::Err(text::from_str("Browser tab limit reached; close a tab before opening another."));
+        }
+        if foreground { _show_browser_tab(); }
+        let _ = _new_tab(url, owner_session: session_id, activate: foreground);
+        return result::Result[text::Text, text::Text]::Ok(_session_tabs_json(session_id));
+    }
+    if action == "select" || action == "close" {
+        if idx < (0 as i64) {
+            return result::Result[text::Text, text::Text]::Err(text::from_str("Invalid tab index."));
+        }
+        // Resolve the `idx`-th tab owned by `session_id`.
+        var seen: i64 = 0 as i64;
+        var global_idx: option::Option[usize] = option::Option[usize]::None;
+        var target_id: u64 = 0 as u64;
+        var target_taken: bool = false;
+        var i: usize = 0 as usize;
+        while i < _STATE.tabs.count() {
+            if let option::Option::Some(tp) = _STATE.tabs.at_ptr(i) {
+                if (*tp).owner_session.equals(session_id) {
+                    if seen == idx {
+                        global_idx = option::Option[usize]::Some(i);
+                        target_id = (*tp).id;
+                        target_taken = (*tp).taken_over;
+                        break;
+                    }
+                    seen = seen + (1 as i64);
+                }
+            }
+            i = i +% (1 as usize);
+        }
+        guard let option::Option::Some(gi) = global_idx else {
+            return result::Result[text::Text, text::Text]::Err(text::from_str("No such tab in this conversation."));
+        };
+        if action == "select" {
+            _set_session_focus(session_id, target_id);
+            if foreground {
+                _select_tab(gi);
+            }
+            return result::Result[text::Text, text::Text]::Ok(_session_tabs_json(session_id));
+        }
+        if target_taken {
+            return result::Result[text::Text, text::Text]::Err(text::from_str("The user took over this Browser tab. Pause and wait for them to hand control back."));
+        }
+        if _STATE.tabs.count() == (1 as usize) {
+            // Keep at least one blank unowned tab in the pane; destroy the closed session's WebView.
+            let wk: text::Text = _web_key(target_id);
+            let _gone: bool = mount::remove(wk.view());
+            let fresh_id: u64 = _alloc_tab_id();
+            let _ = _STATE.tabs.set(_make_tab(fresh_id), at: 0 as usize);
+            _STATE.active_tab = 0 as usize;
+            _remove_session_focus(session_id);
+            _mount_web_for_tab(fresh_id);
+            _sync_address_bar();
+            _sync_view();
+        } else {
+            _close_tab(gi);
+            // Update session focus to another tab owned by this session, if any.
+            if let option::Option::Some(next_i) = _session_tab_index(session_id) {
+                if let option::Option::Some(np) = _STATE.tabs.at_ptr(next_i) {
+                    _set_session_focus(session_id, (*np).id);
+                }
+            } else {
+                _remove_session_focus(session_id);
+            }
+        }
+        return result::Result[text::Text, text::Text]::Ok(_session_tabs_json(session_id));
+    }
+    return result::Result[text::Text, text::Text]::Ok(_session_tabs_json(session_id));
+}
+
+fn close_session_tabs(session_id: str) {
+    _ensure_state();
+    if session_id.is_empty() { return; }
+    _remove_session_focus(session_id);
+    var i: usize = 0 as usize;
+    while i < _STATE.tabs.count() {
+        var matches_owner: bool = false;
+        var tid: u64 = 0 as u64;
+        if let option::Option::Some(tp) = _STATE.tabs.at_ptr(i) {
+            matches_owner = (*tp).owner_session.equals(session_id);
+            tid = (*tp).id;
+        }
+        if matches_owner {
+            if _STATE.tabs.count() == (1 as usize) {
+                let wk: text::Text = _web_key(tid);
+                let _gone: bool = mount::remove(wk.view());
+                let fresh_id: u64 = _alloc_tab_id();
+                let _ = _STATE.tabs.set(_make_tab(fresh_id), at: 0 as usize);
+                _STATE.active_tab = 0 as usize;
+                _mount_web_for_tab(fresh_id);
+                _sync_address_bar();
+                _sync_view();
+                return;
+            }
+            _close_tab(i);
+            continue;
+        }
+        i = i +% (1 as usize);
     }
 }
 
-fn agent_tabs_op(action: str, idx: i64, url: str) -> text::Text {
+fn rebind_session_tabs(old_session_id: str, new_session_id: str) {
     _ensure_state();
-    if !_STATE.mounted { return text::from_str("[]"); }
-    if action == "new" {
-        _new_tab(url);
-    } else if action == "select" && idx >= (0 as i64) {
-        _select_tab(idx as usize);
-    } else if action == "close" && idx >= (0 as i64) {
-        _close_tab(idx as usize);
+    if old_session_id.is_empty() || new_session_id.is_empty() { return; }
+    var i: usize = 0 as usize;
+    while i < _STATE.tabs.count() {
+        if let option::Option::Some(tp) = _STATE.tabs.at_ptr(i) {
+            if (*tp).owner_session.equals(old_session_id) {
+                (*tp).owner_session = text::from_str(new_session_id);
+            }
+        }
+        i = i +% (1 as usize);
     }
-    return _tabs_json();
+    var fi: usize = 0 as usize;
+    while fi < _STATE.session_focus.count() {
+        if let option::Option::Some(fp) = _STATE.session_focus.at_ptr(fi) {
+            if (*fp).session_id.equals(old_session_id) {
+                (*fp).session_id = text::from_str(new_session_id);
+            }
+        }
+        fi = fi +% (1 as usize);
+    }
 }
 
 fn open_in_browser(url: str) {
     _ensure_state();
     _show_browser_tab();
     if _STATE.mounted {
-        _open_url_in_active_tab(url);
+        // Open user-clicked links in a user tab (never hijack an agent-owned tab).
+        var active_is_agent: bool = false;
+        if let option::Option::Some(tp) = _STATE.tabs.at_ptr(_STATE.active_tab) {
+            active_is_agent = !(*tp).owner_session.is_empty();
+        }
+        if active_is_agent && _STATE.tabs.count() < MAX_TAB_SLOTS {
+            let _ = _new_tab(url, owner_session: "", activate: true);
+        } else {
+            _open_url_in_active_tab(url);
+        }
     }
 }
 
-fn set_viewport_size(width: f64, height: f64) {
-    guard let option::Option::Some(w) = m_web::find("web:view") else { return; };
-    let wn: *core::Node = w.node();
-    if wn.is_null() { return; }
+fn agent_set_viewport_size(session_id: str, width: f64, height: f64) -> bool {
+    let wn: *core::Node = agent_web_node(session_id);
+    if wn.is_null() { return false; }
     if width > 0.0f64 && height > 0.0f64 {
         core::set_width(wn, width);
         core::set_height(wn, height);
@@ -676,6 +1196,7 @@ fn set_viewport_size(width: f64, height: f64) {
         core::set_height_percent(wn, 100.0f64);
         core::set_grow(wn, 1.0f64);
     }
+    return true;
 }
 
 #[test]
@@ -688,4 +1209,67 @@ fn normalize_url_handles_schemes_localhost_and_ports() {
     assert normalize_url("127.0.0.1:5173/app").equals("http://127.0.0.1:5173/app");
     assert normalize_url(":3000").equals("http://localhost:3000");
     assert normalize_url("example.com/docs").equals("https://example.com/docs");
+}
+
+#[test]
+fn tabs_preserve_identity_on_switch_and_isolate_concurrent_sessions() {
+    // Reset module state for a clean headless test.
+    _STATE_LIVE = false;
+    _ensure_state();
+    set_foreground_session("sess-a");
+
+    // Session A opens a URL (claims initial blank tab).
+    assert agent_open_url("sess-a", "http://localhost:3000/a").is_empty();
+    // Session B runs concurrently in the background and opens its own URL -> gets its own tab,
+    // without stealing active focus from Session A.
+    assert agent_open_url("sess-b", "http://localhost:4000/b").is_empty();
+    assert _STATE.tabs.count() == (2 as usize);
+    assert _STATE.active_tab == (0 as usize);
+
+    // Switching tabs preserves each tab's unique WKWebView id & URL without triggering a reload.
+    if let option::Option::Some(t0) = _STATE.tabs.at_ptr(0 as usize) { (*t0).loading = false; }
+    if let option::Option::Some(t1) = _STATE.tabs.at_ptr(1 as usize) { (*t1).loading = false; }
+    _select_tab(1 as usize);
+    assert _STATE.active_tab == (1 as usize);
+    if let option::Option::Some(t1) = _STATE.tabs.at_ptr(1 as usize) {
+        assert !(*t1).loading;
+        assert (*t1).url.equals("http://localhost:4000/b");
+    }
+    _select_tab(0 as usize);
+    if let option::Option::Some(t0) = _STATE.tabs.at_ptr(0 as usize) {
+        assert !(*t0).loading;
+        assert (*t0).url.equals("http://localhost:3000/a");
+    }
+
+    // Each session's tab list only exposes its own tabs (no cross-session leakage).
+    match agent_tabs_op("sess-a", "list", 0 as i64, "") {
+        result::Result::Ok(j) => {
+            assert j.contains("localhost:3000/a");
+            assert !j.contains("localhost:4000/b");
+        }
+        result::Result::Err(_) => { assert false; }
+    }
+    match agent_tabs_op("sess-b", "list", 0 as i64, "") {
+        result::Result::Ok(j) => {
+            assert j.contains("localhost:4000/b");
+            assert !j.contains("localhost:3000/a");
+        }
+        result::Result::Err(_) => { assert false; }
+    }
+
+    // Take Over on Session A's tab blocks Session A, NOT Session B.
+    if let option::Option::Some(t0) = _STATE.tabs.at_ptr(0 as usize) { (*t0).taken_over = true; }
+    assert agent_is_taken_over("sess-a");
+    assert !agent_is_taken_over("sess-b");
+    assert !agent_open_url("sess-a", "http://localhost:3000/next").is_empty();
+    assert agent_open_url("sess-b", "http://localhost:4000/b2").is_empty();
+
+    // Closing Session B's tabs leaves Session A intact.
+    close_session_tabs("sess-b");
+    assert _STATE.tabs.count() == (1 as usize);
+    match agent_tabs_op("sess-b", "list", 0 as i64, "") {
+        result::Result::Ok(j) => { assert j.equals("[]"); }
+        result::Result::Err(_) => { assert false; }
+    }
+    _STATE_LIVE = false;
 }

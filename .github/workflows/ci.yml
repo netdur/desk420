@@ -1,0 +1,86 @@
+name: CI (macOS)
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-macos-arm64:
+    name: Format, type-check & test (macOS arm64)
+    runs-on: macos-latest
+    steps:
+      - name: Check out Desk420
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Check out C+ toolchain (netdur/cplus)
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          repository: netdur/cplus
+          ref: 1eb05ae158e12be3ba3e11472be5c412ba4f777e
+          path: _cplus
+          persist-credentials: false
+
+      - name: Record netdur/cplus commit
+        id: cplus
+        run: |
+          set -euo pipefail
+          echo "sha=$(git -C _cplus rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore cached cpc binary
+        id: cpc-cache
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: _cplus/target/release/cpc
+          key: cpc-macos-arm64-${{ steps.cplus.outputs.sha }}
+
+      - name: Set up Rust toolchain
+        if: steps.cpc-cache.outputs.cache-hit != 'true'
+        uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable
+
+      - name: Build cpc compiler
+        if: steps.cpc-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          cargo build --manifest-path _cplus/Cargo.toml --locked --release -p cpc
+
+      - name: Configure clang (>= LLVM 19) and wire C+ toolchain
+        run: |
+          set -euo pipefail
+          if clang -Wno-override-module -x ir -c - -o /dev/null <<'LL' 2>/dev/null
+          define preserve_nonecc void @probe(ptr sret([32 x i8]) writable %out) {
+            ret void
+          }
+          LL
+          then
+            echo "CPC_CLANG=$(command -v clang)" >> "$GITHUB_ENV"
+          else
+            brew install llvm
+            PFX="$(brew --prefix llvm)"
+            echo "CPC_CLANG=$PFX/bin/clang" >> "$GITHUB_ENV"
+            echo "SDKROOT=$(xcrun --show-sdk-path)" >> "$GITHUB_ENV"
+          fi
+          ln -sfn "$PWD/_cplus/target/release/cpc" ./cpc
+          ln -sfn "$PWD/_cplus/vendor" ./vendor
+
+      - name: Format check, type-check, and run tests
+        run: |
+          set -euo pipefail
+          ./cpc fmt --check
+          ./cpc check
+          ./cpc test
+
+      - name: Validate Homebrew Cask syntax
+        run: |
+          set -euo pipefail
+          ruby -c Casks/desk420.rb

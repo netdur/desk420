@@ -20,19 +20,91 @@ struct WorktreeInfo {
     repo_root: text::Text,
 }
 
-fn worktrees_root() -> text::Text {
+fn _worktrees_root_path() -> text::Text {
     if let option::Option::Some(home) = env::var("HOME") {
-        let d: text::Text = path::join(base: home.view(), child: ".desk420/worktrees");
-        let _ = fs::create_dir_all(d.view());
-        return d;
+        return path::join(base: home.view(), child: ".desk420/worktrees");
     }
-    let fallback: text::Text = text::from_str("/tmp/desk420-worktrees");
-    let _ = fs::create_dir_all(fallback.view());
-    return fallback;
+    return text::from_str("/tmp/desk420-worktrees");
+}
+
+fn worktrees_root() -> text::Text {
+    let d: text::Text = _worktrees_root_path();
+    let _ = fs::create_dir_all(d.view());
+    return d;
+}
+
+fn _strip_trailing_slashes(p: str) -> text::Text {
+    var end: usize = p.count();
+    while end > (1 as usize) {
+        let is_sl: bool = match p.byte_at(end -% (1 as usize)) {
+            option::Option::Some(b) => b == ('/' as u8),
+            option::Option::None => false,
+        };
+        if !is_sl { break; }
+        end = end -% (1 as usize);
+    }
+    if let option::Option::Some(sl) = p.slice(from: 0 as usize, to: end) {
+        return text::from_str(sl);
+    }
+    return text::from_str(p);
+}
+
+fn _has_parent_traversal(p: str) -> bool {
+    return p == ".." || p.has_prefix("../") || p.has_suffix("/..") || p.contains("/../");
+}
+
+fn _canonicalize_path(raw: str) -> option::Option[text::Text] {
+    if raw.is_empty() { return option::Option[text::Text]::None; }
+    var argv: vec::Vec[text::Text] = vec::new::[text::Text]();
+    let _ = argv.append(text::from_str("/bin/realpath"));
+    let _ = argv.append(text::from_str("--"));
+    let _ = argv.append(text::from_str(raw));
+    let out: process::Output = process::capture(argv);
+    if out.code != (0 as i32) {
+        return option::Option[text::Text]::None;
+    }
+    let resolved: str = out.stdout.view().trim();
+    if resolved.is_empty() {
+        return option::Option[text::Text]::None;
+    }
+    return option::Option[text::Text]::Some(_strip_trailing_slashes(resolved));
+}
+
+// True iff `candidate` is a direct child directory strictly inside `root`
+// (no nested subpath, no traversal, never equal to `root` itself).
+fn _is_direct_child_under(candidate: str, root: str) -> bool {
+    let c: text::Text = _strip_trailing_slashes(candidate);
+    let r: text::Text = _strip_trailing_slashes(root);
+    if c.is_empty() || r.is_empty() || _has_parent_traversal(c.view()) { return false; }
+    let prefix: text::Text = "${r.view()}/";
+    if !c.view().has_prefix(prefix.view()) { return false; }
+    guard let option::Option::Some(rest) = c.view().slice(from: prefix.count(), to: c.count()) else {
+        return false;
+    };
+    if rest.is_empty() || rest == "." || rest == ".." || rest.contains("/") {
+        return false;
+    }
+    return true;
+}
+
+fn is_worktree_path_in(cwd: str, base_root: str) -> bool {
+    if cwd.is_empty() || base_root.is_empty() || _has_parent_traversal(cwd) {
+        return false;
+    }
+    if let option::Option::Some(canon_root) = _canonicalize_path(base_root) {
+        if let option::Option::Some(canon_cwd) = _canonicalize_path(cwd) {
+            return _is_direct_child_under(canon_cwd.view(), canon_root.view());
+        }
+        if _is_direct_child_under(cwd, canon_root.view()) {
+            return true;
+        }
+    }
+    return _is_direct_child_under(cwd, base_root);
 }
 
 fn is_worktree_path(cwd: str) -> bool {
-    return cwd.contains(".desk420/worktrees/") || cwd.contains("/desk420-worktrees/");
+    let root: text::Text = _worktrees_root_path();
+    return is_worktree_path_in(cwd, root.view());
 }
 
 fn sanitize_slug(raw: str) -> text::Text {
@@ -146,15 +218,21 @@ fn create_worktree(repo_dir: str, label: str = "") -> result::Result[WorktreeInf
     return create_worktree_in(repo_dir, root.view(), label: label);
 }
 
-fn remove_worktree(wt_path: str) -> result::Result[bool, text::Text] {
-    if !is_worktree_path(wt_path) {
+fn remove_worktree_in(wt_path: str, base_root: str) -> result::Result[bool, text::Text] {
+    guard let option::Option::Some(canon_root) = _canonicalize_path(base_root) else {
+        return result::Result[bool, text::Text]::Err(text::from_str("Refused: worktree root does not exist."));
+    };
+    guard let option::Option::Some(canon_wt) = _canonicalize_path(wt_path) else {
+        return result::Result[bool, text::Text]::Err(text::from_str("Refused: worktree path does not exist."));
+    };
+    if !_is_direct_child_under(canon_wt.view(), canon_root.view()) {
         return result::Result[bool, text::Text]::Err(text::from_str("Refused: path is not a Desk420 worktree."));
     }
     var common_a: vec::Vec[text::Text] = vec::new::[text::Text]();
     let _ = common_a.append(text::from_str("rev-parse"));
     let _ = common_a.append(text::from_str("--git-common-dir"));
-    let co: process::Output = _git(wt_path, common_a);
-    var git_host: text::Text = text::from_str(wt_path);
+    let co: process::Output = _git(canon_wt.view(), common_a);
+    var git_host: text::Text = canon_wt.clone();
     if co.code == (0 as i32) {
         let gdir: str = co.stdout.view().trim();
         let par: str = path::parent(gdir);
@@ -166,7 +244,8 @@ fn remove_worktree(wt_path: str) -> result::Result[bool, text::Text] {
     let _ = rm_a.append(text::from_str("worktree"));
     let _ = rm_a.append(text::from_str("remove"));
     let _ = rm_a.append(text::from_str("--force"));
-    let _ = rm_a.append(text::from_str(wt_path));
+    let _ = rm_a.append(text::from_str("--"));
+    let _ = rm_a.append(canon_wt);
     let out: process::Output = _git(git_host.view(), rm_a);
     if out.code != (0 as i32) {
         let msg: text::Text = if !out.stderr.view().trim().is_empty() {
@@ -179,31 +258,48 @@ fn remove_worktree(wt_path: str) -> result::Result[bool, text::Text] {
     return result::Result[bool, text::Text]::Ok(true);
 }
 
+fn remove_worktree(wt_path: str) -> result::Result[bool, text::Text] {
+    let root: text::Text = _worktrees_root_path();
+    return remove_worktree_in(wt_path, root.view());
+}
+
 #[test]
 fn worktree_create_and_remove_round_trip() {
     assert sanitize_slug("Fix Auth Bug!").equals("fix-auth-bug");
     assert sanitize_slug("   ").equals("");
 
-    let base_repo: str = "/tmp/desk420-wt-test-repo";
-    let wt_root: str = "/tmp/desk420-worktrees";
-    let _ = process::run(["/bin/rm", "-rf", base_repo, wt_root]);
-    let _ = fs::create_dir_all(base_repo);
-    let _ = process::run(["/usr/bin/git", "-C", base_repo, "init"]);
-    let _ = fs::write_string("${base_repo}/README.md", "hi\n");
-    let _ = process::run(["/usr/bin/git", "-C", base_repo, "add", "."]);
+    let pid: i32 = process::current_id();
+    let base_repo: text::Text = "/tmp/desk420-wt-test-repo-${pid}";
+    let wt_root: text::Text = "/tmp/desk420-wt-test-root-${pid}";
+    let _ = process::run(["/bin/rm", "-rf", base_repo.view(), wt_root.view()]);
+    let _ = fs::create_dir_all(base_repo.view());
+    let _ = process::run(["/usr/bin/git", "-C", base_repo.view(), "init"]);
+    let _ = fs::write_string("${base_repo.view()}/README.md", "hi\n");
+    let _ = process::run(["/usr/bin/git", "-C", base_repo.view(), "add", "."]);
     let _ = process::run([
-        "/usr/bin/git", "-C", base_repo,
+        "/usr/bin/git", "-C", base_repo.view(),
         "-c", "user.name=Test",
         "-c", "user.email=test@example.com",
         "commit", "-m", "init",
     ]);
 
-    match create_worktree_in(base_repo, wt_root, label: "Feature One") {
+    // Substring spoofing and parent traversal must be rejected.
+    assert !is_worktree_path_in("/tmp/evil/.desk420/worktrees/fake", wt_root.view());
+    assert !is_worktree_path_in("${wt_root.view()}/../outside", wt_root.view());
+    assert !is_worktree_path_in(wt_root.view(), wt_root.view());
+    match remove_worktree_in(base_repo.view(), wt_root.view()) {
+        result::Result::Ok(_) => { assert false; }
+        result::Result::Err(_) => {}
+    }
+
+    match create_worktree_in(base_repo.view(), wt_root.view(), label: "Feature One") {
         result::Result::Ok(info) => {
-            assert is_worktree_path(info.path.view());
+            assert is_worktree_path_in(info.path.view(), wt_root.view());
             assert info.branch.view().has_prefix("desk420/feature-one-");
             assert fs::exists(info.path.view());
-            match remove_worktree(info.path.view()) {
+            // Nested subpath inside a worktree is not itself a worktree root.
+            assert !is_worktree_path_in("${info.path.view()}/sub", wt_root.view());
+            match remove_worktree_in(info.path.view(), wt_root.view()) {
                 result::Result::Ok(ok) => { assert ok; }
                 result::Result::Err(_) => { assert false; }
             }
@@ -213,5 +309,5 @@ fn worktree_create_and_remove_round_trip() {
             assert false;
         }
     }
-    let _ = process::run(["/bin/rm", "-rf", base_repo, wt_root]);
+    let _ = process::run(["/bin/rm", "-rf", base_repo.view(), wt_root.view()]);
 }

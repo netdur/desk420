@@ -2,6 +2,21 @@
 
 All notable changes to Desk420 are documented in this file.
 
+## [0.1.4] - 2026-11-29
+
+### Security
+- **Custom approval mode hardening**: Replaced flag deny-lists with strict per-command flag allowlists and canonical project-directory path confinement for `Read`, `Search`, and read-only shell commands (blocking `tree -o`, `rg --hostname-bin`/`-z`, abbreviated `git` flags like `--outp=`, symlinks escaping the project, and out-of-project reads).
+- **Per-conversation browser isolation**: Bound `desk420-browser` MCP grants to conversation `session_id` and per-conversation browser tabs; concurrent chats can no longer read or drive each other's or user-opened pages.
+- **Browser MCP server hardening**: Validated `Origin` and `Authorization` headers before reading request bodies, added bounded concurrent connection workers so stalled local clients cannot block other chats, and reused/revoked session tokens cleanly instead of FIFO-evicting active sessions.
+- **Worktree removal guard**: Replaced substring path matching with canonical direct-child verification under the Desk420 worktrees root before `git worktree remove --force`.
+- **External deep-link warning**: `desk420://new` links now force `Ask` approval mode and display a dismissible UI banner identifying externally supplied folders and prompts before sending.
+
+### Fixed
+- **Git single-file actions**: Passed `--literal-pathspecs` and resolved the repository root via `git rev-parse --show-toplevel` so filenames with glob characters (e.g. `note[1].txt`) and opened project subfolders always target only the selected file.
+- **Per-tab `WKWebView` state preservation**: Each open browser tab now owns its own non-persistent `WKWebView`, preserving form inputs, JavaScript state, and Back/Forward history across tab switches.
+- **Updater thread safety**: Eliminated off-main static writes in update checks and ensured `_CHECKING` never sticks when no main hop is installed.
+- **CI test coverage**: Added a macOS CI workflow running format checks, type-checking, unit tests, and cask syntax checks on pushes to `main` and pull requests.
+
 ## [0.1.1] - 2026-11-26
 
 ### Added

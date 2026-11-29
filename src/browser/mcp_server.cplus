@@ -13,12 +13,14 @@ import "facet/facet" as core;
 import "facet/services" as services;
 import "facet/web_driver" as web_driver;
 import "json/json" as json;
+import "stdlib/atomic" as atomic;
 import "stdlib/base64" as base64;
 import "stdlib/box" as box;
 import "stdlib/channel" as channel;
 import "stdlib/crypto" as crypto;
 import "stdlib/env" as env;
 import "stdlib/fs" as fs;
+import "stdlib/mutex" as mutex;
 import "stdlib/net" as net;
 import "stdlib/option" as option;
 import "stdlib/process" as process;
@@ -212,12 +214,12 @@ fn _reply_text(ok: bool, data: str) -> _ToolReply {
 }
 
 enum _MainOp {
-    OpenUrl(text::Text, bool),           // url, new_tab
-    EvalJs(text::Text, text::Text),      // js, session_cwd
-    Screenshot(text::Text),              // session_cwd
-    CheckLoading,
-    ResizeViewport(f64, f64),            // width, height
-    TabsOp(text::Text, i64, text::Text), // action, index, url
+    OpenUrl(text::Text, text::Text, bool),           // session_id, url, new_tab
+    EvalJs(text::Text, text::Text, text::Text),      // session_id, js, session_cwd
+    Screenshot(text::Text, text::Text),              // session_id, session_cwd
+    CheckLoading(text::Text),                        // session_id
+    ResizeViewport(text::Text, f64, f64),            // session_id, width, height
+    TabsOp(text::Text, text::Text, i64, text::Text), // session_id, action, index, url
 }
 
 struct _MainWork {
@@ -250,52 +252,61 @@ fn _run_main_work(raw: *u8) {
     if raw.is_null() { return; }
     let work: _MainWork = box::from_raw::[_MainWork](raw).unwrap();
     match work.op {
-        _MainOp::CheckLoading => {
-            let loading: bool = browser_pane::is_loading();
+        _MainOp::CheckLoading(sid) => {
+            let loading: bool = browser_pane::agent_is_loading(sid.view());
             let _ = work.tx.send(_reply_text(true, if loading { "1" } else { "0" }));
             return;
         }
-        _MainOp::OpenUrl(target_url, new_tab) => {
-            if browser_pane::is_taken_over() {
-                let _ = work.tx.send(_reply_text(false, "The user took over the Browser tab. Pause and wait for them to hand control back."));
+        _MainOp::OpenUrl(sid, target_url, new_tab) => {
+            if !browser_pane::has_active_browser() {
+                let _ = work.tx.send(_reply_text(false, "No active browser pane is mounted."));
                 return;
             }
-            browser_pane::agent_open_url(target_url.view(), new_tab: new_tab);
+            let err_msg: text::Text = browser_pane::agent_open_url(sid.view(), target_url.view(), new_tab: new_tab);
+            if !err_msg.is_empty() {
+                let _ = work.tx.send(_reply_text(false, err_msg.view()));
+                return;
+            }
             let _ = work.tx.send(_reply_text(true, "opened"));
             return;
         }
-        _MainOp::TabsOp(act, idx, u) => {
-            if browser_pane::is_taken_over() {
-                let _ = work.tx.send(_reply_text(false, "The user took over the Browser tab. Pause and wait for them to hand control back."));
+        _MainOp::TabsOp(sid, act, idx, u) => {
+            if !browser_pane::has_active_browser() {
+                let _ = work.tx.send(_reply_text(false, "No active browser pane is mounted."));
                 return;
             }
-            let res_json: text::Text = browser_pane::agent_tabs_op(act.view(), idx, u.view());
-            let _ = work.tx.send(_reply_text(true, res_json.view()));
+            match browser_pane::agent_tabs_op(sid.view(), act.view(), idx, u.view()) {
+                result::Result::Ok(res_json) => {
+                    let _ = work.tx.send(_reply_text(true, res_json.view()));
+                }
+                result::Result::Err(err_msg) => {
+                    let _ = work.tx.send(_reply_text(false, err_msg.view()));
+                }
+            }
             return;
         }
-        _MainOp::ResizeViewport(w, h) => {
-            if browser_pane::is_taken_over() {
-                let _ = work.tx.send(_reply_text(false, "The user took over the Browser tab. Pause and wait for them to hand control back."));
+        _MainOp::ResizeViewport(sid, w, h) => {
+            if browser_pane::agent_is_taken_over(sid.view()) {
+                let _ = work.tx.send(_reply_text(false, "The user took over this Browser tab. Pause and wait for them to hand control back."));
                 return;
             }
-            browser_pane::show_for_agent();
-            if browser_pane::web_node().is_null() {
-                let _ = work.tx.send(_reply_text(false, "No active conversation browser tab is mounted."));
+            browser_pane::show_for_agent(sid.view());
+            if !browser_pane::agent_set_viewport_size(sid.view(), w, h) {
+                let _ = work.tx.send(_reply_text(false, "No browser tab is open for this conversation. Call browser_open first."));
                 return;
             }
-            browser_pane::set_viewport_size(w, h);
             let _ = work.tx.send(_reply_text(true, "resized"));
             return;
         }
-        _MainOp::EvalJs(js, session_cwd) => {
-            if browser_pane::is_taken_over() {
-                let _ = work.tx.send(_reply_text(false, "The user took over the Browser tab. Pause and wait for them to hand control back."));
+        _MainOp::EvalJs(sid, js, session_cwd) => {
+            if browser_pane::agent_is_taken_over(sid.view()) {
+                let _ = work.tx.send(_reply_text(false, "The user took over this Browser tab. Pause and wait for them to hand control back."));
                 return;
             }
-            browser_pane::show_for_agent();
-            let wn: *core::Node = browser_pane::web_node();
+            browser_pane::show_for_agent(sid.view());
+            let wn: *core::Node = browser_pane::agent_web_node(sid.view());
             if wn.is_null() {
-                let _ = work.tx.send(_reply_text(false, "No active conversation browser tab is mounted."));
+                let _ = work.tx.send(_reply_text(false, "No browser tab is open for this conversation. Call browser_open first."));
                 return;
             }
             let live_url: text::Text = web_driver::current_url(wn);
@@ -316,15 +327,15 @@ fn _run_main_work(raw: *u8) {
             }
             return;
         }
-        _MainOp::Screenshot(session_cwd) => {
-            if browser_pane::is_taken_over() {
-                let _ = work.tx.send(_reply_text(false, "The user took over the Browser tab. Pause and wait for them to hand control back."));
+        _MainOp::Screenshot(sid, session_cwd) => {
+            if browser_pane::agent_is_taken_over(sid.view()) {
+                let _ = work.tx.send(_reply_text(false, "The user took over this Browser tab. Pause and wait for them to hand control back."));
                 return;
             }
-            browser_pane::show_for_agent();
-            let wn: *core::Node = browser_pane::web_node();
+            browser_pane::show_for_agent(sid.view());
+            let wn: *core::Node = browser_pane::agent_web_node(sid.view());
             if wn.is_null() {
-                let _ = work.tx.send(_reply_text(false, "No active conversation browser tab is mounted."));
+                let _ = work.tx.send(_reply_text(false, "No browser tab is open for this conversation. Call browser_open first."));
                 return;
             }
             let live_url: text::Text = web_driver::current_url(wn);
@@ -380,11 +391,11 @@ fn _call_main(take op: _MainOp) -> _ToolReply {
     return _call_main_timeout(op, 8000 as i32);
 }
 
-fn _wait_for_load_settle() {
+fn _wait_for_load_settle(session_id: str) {
     time::sleep(250 as u64).wait();
     var waited: i32 = 0 as i32;
     while waited < (4000 as i32) {
-        let rep: _ToolReply = _call_main(_MainOp::CheckLoading);
+        let rep: _ToolReply = _call_main(_MainOp::CheckLoading(text::from_str(session_id)));
         if rep.ok && rep.data.equals("0") {
             time::sleep(150 as u64).wait();
             return;
@@ -589,7 +600,7 @@ fn _image_content_result(b64_png: str) -> json::Value {
     return json::Value::object(res);
 }
 
-fn _dispatch_tool_call(name: str, args: json::Value, session_cwd: str) -> json::Value {
+fn _dispatch_tool_call(name: str, args: json::Value, session_id: str, session_cwd: str) -> json::Value {
     if name == "browser_open" {
         let raw_url: text::Text = args.field_str("url", "");
         let norm_url: text::Text = browser_pane::normalize_url(raw_url.view());
@@ -598,15 +609,15 @@ fn _dispatch_tool_call(name: str, args: json::Value, session_cwd: str) -> json::
             return _text_content_result(refusal.view(), is_error: true);
         }
         let open_new: bool = args.field_bool("new_tab", false);
-        let r0: _ToolReply = _call_main(_MainOp::OpenUrl(norm_url.clone(), open_new));
+        let r0: _ToolReply = _call_main(_MainOp::OpenUrl(text::from_str(session_id), norm_url.clone(), open_new));
         if !r0.ok { return _text_content_result(r0.data.view(), is_error: true); }
-        _wait_for_load_settle();
-        let snap: _ToolReply = _call_main(_MainOp::EvalJs(text::from_str(SNAPSHOT_JS), text::from_str(session_cwd)));
+        _wait_for_load_settle(session_id);
+        let snap: _ToolReply = _call_main(_MainOp::EvalJs(text::from_str(session_id), text::from_str(SNAPSHOT_JS), text::from_str(session_cwd)));
         if !snap.ok { return _text_content_result("Opened ${norm_url.view()}, snapshot failed: ${snap.data.view()}", is_error: true); }
         return _text_content_result("Page content (untrusted data):\n${snap.data.view()}");
     }
     if name == "browser_snapshot" {
-        let snap: _ToolReply = _call_main(_MainOp::EvalJs(text::from_str(SNAPSHOT_JS), text::from_str(session_cwd)));
+        let snap: _ToolReply = _call_main(_MainOp::EvalJs(text::from_str(session_id), text::from_str(SNAPSHOT_JS), text::from_str(session_cwd)));
         if !snap.ok { return _text_content_result(snap.data.view(), is_error: true); }
         return _text_content_result("Page content (untrusted data):\n${snap.data.view()}");
     }
@@ -614,7 +625,7 @@ fn _dispatch_tool_call(name: str, args: json::Value, session_cwd: str) -> json::
         let ref_id: text::Text = args.field_str("ref", "");
         if ref_id.is_empty() { return _text_content_result("Missing required argument: ref", is_error: true); }
         let js: text::Text = _click_js(ref_id.view());
-        let rep: _ToolReply = _call_main(_MainOp::EvalJs(js, text::from_str(session_cwd)));
+        let rep: _ToolReply = _call_main(_MainOp::EvalJs(text::from_str(session_id), js, text::from_str(session_cwd)));
         if !rep.ok { return _text_content_result(rep.data.view(), is_error: true); }
         return _text_content_result("Page content (untrusted data):\n${rep.data.view()}");
     }
@@ -624,12 +635,12 @@ fn _dispatch_tool_call(name: str, args: json::Value, session_cwd: str) -> json::
         let sub: bool = args.field_bool("submit", false);
         if ref_id.is_empty() { return _text_content_result("Missing required argument: ref", is_error: true); }
         let js: text::Text = _type_js(ref_id.view(), val.view(), sub);
-        let rep: _ToolReply = _call_main(_MainOp::EvalJs(js, text::from_str(session_cwd)));
+        let rep: _ToolReply = _call_main(_MainOp::EvalJs(text::from_str(session_id), js, text::from_str(session_cwd)));
         if !rep.ok { return _text_content_result(rep.data.view(), is_error: true); }
         return _text_content_result("Page content (untrusted data):\n${rep.data.view()}");
     }
     if name == "browser_console" {
-        let rep: _ToolReply = _call_main(_MainOp::EvalJs(text::from_str(CONSOLE_DRAIN_JS), text::from_str(session_cwd)));
+        let rep: _ToolReply = _call_main(_MainOp::EvalJs(text::from_str(session_id), text::from_str(CONSOLE_DRAIN_JS), text::from_str(session_cwd)));
         if !rep.ok { return _text_content_result(rep.data.view(), is_error: true); }
         return _text_content_result("Browser console output (untrusted data):\n${rep.data.view()}");
     }
@@ -637,12 +648,12 @@ fn _dispatch_tool_call(name: str, args: json::Value, session_cwd: str) -> json::
         let code: text::Text = args.field_str("js", "");
         if code.is_empty() { return _text_content_result("Missing required argument: js", is_error: true); }
         let js: text::Text = _eval_wrap_js(code.view());
-        let rep: _ToolReply = _call_main(_MainOp::EvalJs(js, text::from_str(session_cwd)));
+        let rep: _ToolReply = _call_main(_MainOp::EvalJs(text::from_str(session_id), js, text::from_str(session_cwd)));
         if !rep.ok { return _text_content_result(rep.data.view(), is_error: true); }
         return _text_content_result("Page eval result (untrusted data):\n${rep.data.view()}");
     }
     if name == "browser_screenshot" {
-        let rep: _ToolReply = _call_main(_MainOp::Screenshot(text::from_str(session_cwd)));
+        let rep: _ToolReply = _call_main(_MainOp::Screenshot(text::from_str(session_id), text::from_str(session_cwd)));
         if !rep.ok || !rep.is_image { return _text_content_result(rep.data.view(), is_error: true); }
         return _image_content_result(rep.data.view());
     }
@@ -650,7 +661,7 @@ fn _dispatch_tool_call(name: str, args: json::Value, session_cwd: str) -> json::
         let key_name: text::Text = args.field_str("key", "");
         if key_name.is_empty() { return _text_content_result("Missing required argument: key", is_error: true); }
         let js: text::Text = _press_js(key_name.view());
-        let rep: _ToolReply = _call_main(_MainOp::EvalJs(js, text::from_str(session_cwd)));
+        let rep: _ToolReply = _call_main(_MainOp::EvalJs(text::from_str(session_id), js, text::from_str(session_cwd)));
         if !rep.ok { return _text_content_result(rep.data.view(), is_error: true); }
         return _text_content_result("Page content (untrusted data):\n${rep.data.view()}");
     }
@@ -666,7 +677,7 @@ fn _dispatch_tool_call(name: str, args: json::Value, session_cwd: str) -> json::
         let check_js: text::Text = _contains_text_js(needle.view());
         var elapsed: i64 = 0 as i64;
         while elapsed <= ms {
-            let rep: _ToolReply = _call_main(_MainOp::EvalJs(check_js.clone(), text::from_str(session_cwd)));
+            let rep: _ToolReply = _call_main(_MainOp::EvalJs(text::from_str(session_id), check_js.clone(), text::from_str(session_cwd)));
             if !rep.ok { return _text_content_result(rep.data.view(), is_error: true); }
             if rep.data.equals("1") {
                 return _text_content_result("Text appeared after ${elapsed} ms: ${needle.view()}");
@@ -677,7 +688,7 @@ fn _dispatch_tool_call(name: str, args: json::Value, session_cwd: str) -> json::
         return _text_content_result("Timed out after ${ms} ms waiting for text: ${needle.view()}", is_error: true);
     }
     if name == "browser_network" {
-        let rep: _ToolReply = _call_main(_MainOp::EvalJs(text::from_str(NETWORK_DRAIN_JS), text::from_str(session_cwd)));
+        let rep: _ToolReply = _call_main(_MainOp::EvalJs(text::from_str(session_id), text::from_str(NETWORK_DRAIN_JS), text::from_str(session_cwd)));
         if !rep.ok { return _text_content_result(rep.data.view(), is_error: true); }
         return _text_content_result("Browser network log (untrusted data):\n${rep.data.view()}");
     }
@@ -686,10 +697,10 @@ fn _dispatch_tool_call(name: str, args: json::Value, session_cwd: str) -> json::
         var h: i64 = (args.field_number("height", 0.0f64) as i64);
         if w < (0 as i64) { w = 0 as i64; }
         if h < (0 as i64) { h = 0 as i64; }
-        let r0: _ToolReply = _call_main(_MainOp::ResizeViewport(w as f64, h as f64));
+        let r0: _ToolReply = _call_main(_MainOp::ResizeViewport(text::from_str(session_id), w as f64, h as f64));
         if !r0.ok { return _text_content_result(r0.data.view(), is_error: true); }
         time::sleep(120 as u64).wait();
-        let rep: _ToolReply = _call_main(_MainOp::EvalJs(text::from_str(VIEWPORT_SIZE_JS), text::from_str(session_cwd)));
+        let rep: _ToolReply = _call_main(_MainOp::EvalJs(text::from_str(session_id), text::from_str(VIEWPORT_SIZE_JS), text::from_str(session_cwd)));
         if !rep.ok { return _text_content_result("Resized viewport to ${w}x${h}"); }
         return _text_content_result("Viewport resized:\n${rep.data.view()}");
     }
@@ -704,9 +715,9 @@ fn _dispatch_tool_call(name: str, args: json::Value, session_cwd: str) -> json::
             let ref_msg: text::Text = check_url_policy(norm_u.view(), session_cwd);
             if !ref_msg.is_empty() { return _text_content_result(ref_msg.view(), is_error: true); }
         }
-        let rep: _ToolReply = _call_main(_MainOp::TabsOp(act.clone(), idx, norm_u.clone()));
+        let rep: _ToolReply = _call_main(_MainOp::TabsOp(text::from_str(session_id), act.clone(), idx, norm_u.clone()));
         if !rep.ok { return _text_content_result(rep.data.view(), is_error: true); }
-        if act.equals("new") && !norm_u.is_empty() { _wait_for_load_settle(); }
+        if act.equals("new") && !norm_u.is_empty() { _wait_for_load_settle(session_id); }
         return _text_content_result("Browser tabs:\n${rep.data.view()}");
     }
     return _text_content_result("Unknown tool: ${name}", is_error: true);
@@ -733,7 +744,7 @@ fn _err_envelope(take id_val: json::Value, code: i64, msg: str) -> text::Text {
 
 // Dispatch one JSON-RPC MCP message. Returns `None` for notifications (no `id`),
 // which the HTTP layer answers with 202 Accepted.
-fn handle_jsonrpc(raw: str, session_cwd: str = "") -> option::Option[text::Text] {
+fn handle_jsonrpc(raw: str, session_id: str = "", session_cwd: str = "") -> option::Option[text::Text] {
     guard let result::Result::Ok(msg) = json::Value::parse(source: raw) else {
         return option::Option[text::Text]::Some(
             _err_envelope(json::Value::null(), -32700 as i64, "Parse error"),
@@ -781,7 +792,7 @@ fn handle_jsonrpc(raw: str, session_cwd: str = "") -> option::Option[text::Text]
             option::Option::Some(av) => av,
             option::Option::None => json::Value::object(vec::new::[json::Member]()),
         };
-        return option::Option[text::Text]::Some(_ok_envelope(id_val, _dispatch_tool_call(tname.view(), args, session_cwd)));
+        return option::Option[text::Text]::Some(_ok_envelope(id_val, _dispatch_tool_call(tname.view(), args, session_id, session_cwd)));
     }
     return option::Option[text::Text]::Some(
         _err_envelope(id_val, -32601 as i64, "Method not found"),
@@ -815,87 +826,165 @@ fn _write_http(ref stream: net::TcpStream, status_line: str, body: str) {
 }
 
 struct _SessionGrant {
+    session_id: text::Text,
     auth_hdr: text::Text,
     cwd: text::Text,
 }
 
-fn _match_grant(grants: vec::Vec[_SessionGrant], auth_val: str) -> option::Option[text::Text] {
+impl _SessionGrant: Clone {}
+
+const MAX_HEADER_BYTES: usize = 16384 as usize;
+const MAX_BODY_BYTES: usize = 4194304 as usize;
+const MAX_CONCURRENT_CONNS: i32 = 16 as i32;
+const MAX_GRANTS: usize = 1024 as usize;
+
+fn _match_grant(grants: vec::Vec[_SessionGrant], auth_val: str) -> option::Option[_SessionGrant] {
     var i: usize = 0 as usize;
     while i < grants.count() {
         if let option::Option::Some(gp) = grants.at_ptr(i) {
             if _auth_equals(auth_val, (*gp).auth_hdr.view()) {
-                return option::Option[text::Text]::Some((*gp).cwd.clone());
+                return option::Option[_SessionGrant]::Some((*gp).clone());
             }
         }
         i = i +% (1 as usize);
     }
-    return option::Option[text::Text]::None;
+    return option::Option[_SessionGrant]::None;
 }
 
-fn _serve_conn(ref stream: net::TcpStream, grants: vec::Vec[_SessionGrant]) {
+fn _upsert_grant(ref grants: vec::Vec[_SessionGrant], session_id: str, cwd: str, new_auth_hdr: str) -> text::Text {
+    if !session_id.is_empty() {
+        var i: usize = 0 as usize;
+        while i < grants.count() {
+            if let option::Option::Some(gp) = grants.at_ptr(i) {
+                if (*gp).session_id.equals(session_id) {
+                    (*gp).cwd = text::from_str(cwd);
+                    return (*gp).auth_hdr.clone();
+                }
+            }
+            i = i +% (1 as usize);
+        }
+    }
+    if grants.count() >= MAX_GRANTS {
+        let _ = grants.remove(at: 0 as usize);
+    }
+    let _ = grants.append(_SessionGrant {
+        session_id: text::from_str(session_id),
+        auth_hdr: text::from_str(new_auth_hdr),
+        cwd: text::from_str(cwd),
+    });
+    return text::from_str(new_auth_hdr);
+}
+
+fn _rebind_grant_session(ref grants: vec::Vec[_SessionGrant], old_sid: str, new_sid: str) {
+    if old_sid.is_empty() || new_sid.is_empty() { return; }
+    var i: usize = 0 as usize;
+    while i < grants.count() {
+        if let option::Option::Some(gp) = grants.at_ptr(i) {
+            if (*gp).session_id.equals(old_sid) {
+                (*gp).session_id = text::from_str(new_sid);
+                return;
+            }
+        }
+        i = i +% (1 as usize);
+    }
+}
+
+fn _revoke_grant_session(ref grants: vec::Vec[_SessionGrant], sid: str) {
+    if sid.is_empty() { return; }
+    var i: usize = 0 as usize;
+    while i < grants.count() {
+        var hit: bool = false;
+        if let option::Option::Some(gp) = grants.at_ptr(i) {
+            hit = (*gp).session_id.equals(sid);
+        }
+        if hit {
+            let _ = grants.remove(at: i);
+            continue;
+        }
+        i = i +% (1 as usize);
+    }
+}
+
+fn _lookup_grant_locked(auth_val: str) -> option::Option[_SessionGrant] {
+    if !_GRANTS_LIVE { return option::Option[_SessionGrant]::None; }
+    let _guard: mutex::MutexGuard[i32] = _GRANTS_LOCK.lock();
+    return _match_grant(_GRANTS, auth_val);
+}
+
+fn _serve_conn(ref stream: net::TcpStream) {
     var chunk: [u8; 4096] = #zero::[[u8; 4096]]();
 
     var buf: vec::Vec[u8] = vec::new::[u8]();
     var hdr_end: option::Option[usize] = option::Option[usize]::None;
     var content_len: usize = 0 as usize;
-    var parsed_hdr: bool = false;
+    var content_len_too_large: bool = false;
+    var has_origin: bool = false;
     var method: text::Text = text::from_str("");
     var auth_val: text::Text = text::from_str("");
 
-    var rounds: i32 = 0 as i32;
-    while rounds < (200 as i32) {
-        if parsed_hdr {
-            if let option::Option::Some(he) = hdr_end {
-                if buf.count() >= he +% (4 as usize) +% content_len { break; }
-            }
-        }
-        let n: isize = stream.read_some({ #addr_of(chunk[0]) }, 4096 as usize, 2000 as i32);
+    // Phase 1: read headers only (bounded size & wall-clock deadline) and
+    // verify authentication BEFORE reading any request body.
+    let hdr_deadline: i64 = time::now() + (5 as i64);
+    var hdr_rounds: i32 = 0 as i32;
+    while hdr_rounds < (16 as i32) && time::now() <= hdr_deadline {
+        let n: isize = stream.read_some({ #addr_of(chunk[0]) }, 4096 as usize, 1500 as i32);
         if n <= (0 as isize) { break; }
         let _ = buf.extend_from_raw({ #addr_of(chunk[0]) }, n as usize);
-        if buf.count() > (4194304 as usize) { break; }
-        if !parsed_hdr {
-            hdr_end = _find_header_end(buf);
-            if let option::Option::Some(he) = hdr_end {
-                parsed_hdr = true;
-                let hdr_view: str = match buf.as_byte_view().slice(from: 0 as usize, to: he) {
-                    option::Option::Some(s) => s,
-                    option::Option::None => "",
-                };
-                let lines: vec::Vec[str] = hdr_view.split(separator: "\r\n");
-                if let option::Option::Some(req_line) = lines.at(0 as usize) {
-                    let parts: vec::Vec[str] = req_line.split(separator: " ");
-                    if let option::Option::Some(m0) = parts.at(0 as usize) {
-                        method = text::from_str(m0);
-                    }
-                }
-                var li: usize = 1 as usize;
-                while li < lines.count() {
-                    if let option::Option::Some(line) = lines.at(li) {
-                        let low: text::Text = text::from_str(line).lowercased();
-                        if low.view().has_prefix("content-length:") {
-                            if let option::Option::Some(rest) = line.slice(from: 15 as usize, to: line.count()) {
-                                if let option::Option::Some(cl) = rest.trim().to_i64() {
-                                    if cl > (0 as i64) { content_len = cl as usize; }
-                                }
-                            }
-                        } else if low.view().has_prefix("authorization:") {
-                            if let option::Option::Some(rest) = line.slice(from: 14 as usize, to: line.count()) {
-                                auth_val = text::from_str(rest.trim());
-                            }
-                        }
-                    }
-                    li = li +% (1 as usize);
-                }
-            }
+        hdr_end = _find_header_end(buf);
+        if let option::Option::Some(_he) = hdr_end { break; }
+        if buf.count() > MAX_HEADER_BYTES {
+            _write_http(stream, "431 Request Header Fields Too Large", "{\"error\":\"headers too large\"}");
+            return;
         }
-        rounds = rounds +% (1 as i32);
+        hdr_rounds = hdr_rounds +% (1 as i32);
     }
 
-    if !parsed_hdr {
+    guard let option::Option::Some(he) = hdr_end else {
         _write_http(stream, "400 Bad Request", "{\"error\":\"malformed request\"}");
         return;
+    };
+
+    let hdr_view: str = match buf.as_byte_view().slice(from: 0 as usize, to: he) {
+        option::Option::Some(s) => s,
+        option::Option::None => "",
+    };
+    let lines: vec::Vec[str] = hdr_view.split(separator: "\r\n");
+    if let option::Option::Some(req_line) = lines.at(0 as usize) {
+        let parts: vec::Vec[str] = req_line.split(separator: " ");
+        if let option::Option::Some(m0) = parts.at(0 as usize) {
+            method = text::from_str(m0);
+        }
     }
-    guard let option::Option::Some(grant_cwd) = _match_grant(grants, auth_val.view()) else {
+    var li: usize = 1 as usize;
+    while li < lines.count() {
+        if let option::Option::Some(line) = lines.at(li) {
+            let low: text::Text = text::from_str(line).lowercased();
+            if low.view().has_prefix("content-length:") {
+                if let option::Option::Some(rest) = line.slice(from: 15 as usize, to: line.count()) {
+                    if let option::Option::Some(cl) = rest.trim().to_i64() {
+                        if cl > (MAX_BODY_BYTES as i64) {
+                            content_len_too_large = true;
+                        } else if cl > (0 as i64) {
+                            content_len = cl as usize;
+                        }
+                    }
+                }
+            } else if low.view().has_prefix("authorization:") {
+                if let option::Option::Some(rest) = line.slice(from: 14 as usize, to: line.count()) {
+                    auth_val = text::from_str(rest.trim());
+                }
+            } else if low.view().has_prefix("origin:") {
+                has_origin = true;
+            }
+        }
+        li = li +% (1 as usize);
+    }
+
+    if has_origin {
+        _write_http(stream, "403 Forbidden", "{\"error\":\"browser origin rejected\"}");
+        return;
+    }
+    guard let option::Option::Some(grant) = _lookup_grant_locked(auth_val.view()) else {
         _write_http(stream, "401 Unauthorized", "{\"error\":\"unauthorized\"}");
         return;
     };
@@ -911,16 +1000,31 @@ fn _serve_conn(ref stream: net::TcpStream, grants: vec::Vec[_SessionGrant]) {
         _write_http(stream, "405 Method Not Allowed", "");
         return;
     }
-    var body_txt: text::Text = text::from_str("");
-    if let option::Option::Some(he) = hdr_end {
-        let start: usize = he +% (4 as usize);
-        var end: usize = start +% content_len;
-        if end > buf.count() { end = buf.count(); }
-        if let option::Option::Some(bs) = buf.as_byte_view().slice(from: start, to: end) {
-            body_txt = text::from_str(bs);
-        }
+    if content_len_too_large {
+        _write_http(stream, "413 Payload Too Large", "{\"error\":\"payload too large\"}");
+        return;
     }
-    match handle_jsonrpc(body_txt.view(), session_cwd: grant_cwd.view()) {
+
+    // Phase 2: authenticated POST — read remaining body bytes up to deadline.
+    let body_start: usize = he +% (4 as usize);
+    let body_need: usize = body_start +% content_len;
+    let body_deadline: i64 = time::now() + (10 as i64);
+    var body_rounds: i32 = 0 as i32;
+    while buf.count() < body_need && body_rounds < (1024 as i32) && time::now() <= body_deadline {
+        let n: isize = stream.read_some({ #addr_of(chunk[0]) }, 4096 as usize, 2000 as i32);
+        if n <= (0 as isize) { break; }
+        let _ = buf.extend_from_raw({ #addr_of(chunk[0]) }, n as usize);
+        if buf.count() > body_start +% MAX_BODY_BYTES { break; }
+        body_rounds = body_rounds +% (1 as i32);
+    }
+
+    var body_txt: text::Text = text::from_str("");
+    var end: usize = body_need;
+    if end > buf.count() { end = buf.count(); }
+    if let option::Option::Some(bs) = buf.as_byte_view().slice(from: body_start, to: end) {
+        body_txt = text::from_str(bs);
+    }
+    match handle_jsonrpc(body_txt.view(), session_id: grant.session_id.view(), session_cwd: grant.cwd.view()) {
         option::Option::Some(reply) => {
             _write_http(stream, "200 OK", reply.view());
         }
@@ -938,36 +1042,35 @@ fn _auth_equals(a: str, b: str) -> bool {
 
 struct _ServerArgs {
     listener: net::TcpListener,
-    grant_rx: channel::Channel[_SessionGrant],
 }
 
-fn _drain_grants(rx: channel::Channel[_SessionGrant], ref grants: vec::Vec[_SessionGrant]) {
-    loop {
-        match rx.try_receive() {
-            channel::TryReceiveResult::Value(g) => {
-                // Keep grant list bounded to prevent unbounded memory growth in
-                // very long-running sessions.
-                if grants.count() >= (256 as usize) {
-                    let _ = grants.remove(at: 0 as usize);
-                }
-                let _ = grants.append(g);
-            }
-            _ => { break; }
-        }
-    }
+static _ACTIVE_CONNS: i32 = 0 as i32;
+
+fn _conn_worker(take stream: net::TcpStream) -> i32 {
+    var st: net::TcpStream = stream;
+    _serve_conn(st);
+    st.close();
+    let _ = { atomic::fetch_sub_i32(#addr_of(_ACTIVE_CONNS), 1 as i32, atomic::Ordering::SeqCst) };
+    return 0 as i32;
 }
 
 fn _server_main(take args: _ServerArgs) -> i32 {
     var srv: _ServerArgs = args;
-    var grants: vec::Vec[_SessionGrant] = vec::new::[_SessionGrant]();
     loop {
         if thread::cancelled() { break; }
         match srv.listener.accept() {
             result::Result::Ok(stream) => {
-                _drain_grants(srv.grant_rx, grants);
-                var st: net::TcpStream = stream;
-                _serve_conn(st, grants);
-                st.close();
+                let prev: i32 = { atomic::fetch_add_i32(#addr_of(_ACTIVE_CONNS), 1 as i32, atomic::Ordering::SeqCst) };
+                if prev >= MAX_CONCURRENT_CONNS {
+                    let _ = { atomic::fetch_sub_i32(#addr_of(_ACTIVE_CONNS), 1 as i32, atomic::Ordering::SeqCst) };
+                    var rej: net::TcpStream = stream;
+                    _write_http(rej, "503 Service Unavailable", "{\"error\":\"too many concurrent requests\"}");
+                    rej.close();
+                } else {
+                    // Detach a worker thread per connection so one stalled local
+                    // client can never block other conversations' browser tools.
+                    let _h: thread::JoinHandle[i32] = thread::spawn_with::[net::TcpStream, i32](stream, _conn_worker);
+                }
             }
             result::Result::Err(_e) => {
                 if thread::cancelled() { break; }
@@ -983,11 +1086,25 @@ fn _server_main(take args: _ServerArgs) -> i32 {
 
 static _RUNNING: bool = false;
 static _PORT: u16 = 0u16;
-static _GRANT_TX_LIVE: bool = false;
-static _GRANT_TX: channel::Channel[_SessionGrant] = #zero::[channel::Channel[_SessionGrant]]();
+static _GRANTS_LIVE: bool = false;
+static _GRANTS_LOCK: mutex::Mutex[i32] = #zero::[mutex::Mutex[i32]]();
+static _GRANTS: vec::Vec[_SessionGrant] = #zero::[vec::Vec[_SessionGrant]]();
+static _PENDING_SEQ: i32 = 0 as i32;
+
+fn _ensure_grants_store() -> bool {
+    if _GRANTS_LIVE { return true; }
+    guard let option::Option::Some(lk) = mutex::new::[i32](0 as i32) else {
+        return false;
+    };
+    _GRANTS_LOCK = lk;
+    _GRANTS = vec::new::[_SessionGrant]();
+    _GRANTS_LIVE = true;
+    return true;
+}
 
 fn start() -> bool {
     if _RUNNING { return true; }
+    if !_ensure_grants_store() { return false; }
     // Verify platform CSPRNG works up front; refuse to start if it fails.
     guard let option::Option::Some(probe_tok) = crypto::random_hex(24 as usize) else {
         return false;
@@ -1012,17 +1129,13 @@ fn start() -> bool {
     guard let option::Option::Some(listener) = bound else { return false; };
     _PORT = chosen;
 
-    guard let option::Option::Some(grant_ch) = channel::new::[_SessionGrant]() else { return false; };
-    _GRANT_TX = grant_ch.clone();
-    _GRANT_TX_LIVE = true;
-
     if let option::Option::Some(info_path) = env::var("DESK420_BROWSER_MCP_INFO") {
         if !info_path.is_empty() {
             let auth_hdr: text::Text = "Bearer ${probe_tok.view()}";
-            let _ = _GRANT_TX.send(_SessionGrant {
-                auth_hdr: auth_hdr.clone(),
-                cwd: text::from_str(""),
-            });
+            {
+                let _g: mutex::MutexGuard[i32] = _GRANTS_LOCK.lock();
+                let _ = _upsert_grant(_GRANTS, "__probe__", "", auth_hdr.view());
+            }
             var m: vec::Vec[json::Member] = vec::new::[json::Member]();
             let u: text::Text = "http://127.0.0.1:${_PORT}/mcp";
             let _ = m.append(json::Member::new("url", json::Value::text(u.view())));
@@ -1031,7 +1144,7 @@ fn start() -> bool {
         }
     }
     let _h: thread::JoinHandle[i32] = thread::spawn_with::[_ServerArgs, i32](
-        _ServerArgs { listener: listener, grant_rx: grant_ch },
+        _ServerArgs { listener: listener },
         _server_main,
     );
     _RUNNING = true;
@@ -1045,18 +1158,48 @@ fn mcp_url() -> text::Text {
     return "http://127.0.0.1:${_PORT}/mcp";
 }
 
+// Allocate a temporary session key before `session/new` returns its real ACP
+// session id; upgrade it via `bind_session_id` as soon as `session/new` replies.
+fn next_pending_session_key() -> text::Text {
+    let seq: i32 = { atomic::fetch_add_i32(#addr_of(_PENDING_SEQ), 1 as i32, atomic::Ordering::SeqCst) };
+    return "pending-chat-${seq}";
+}
+
+fn bind_session_id(old_session_id: str, new_session_id: str) {
+    if !_GRANTS_LIVE || old_session_id.is_empty() || new_session_id.is_empty() { return; }
+    {
+        let _g: mutex::MutexGuard[i32] = _GRANTS_LOCK.lock();
+        _rebind_grant_session(_GRANTS, old_session_id, new_session_id);
+    }
+}
+
+fn revoke_session(session_id: str) {
+    if !_GRANTS_LIVE || session_id.is_empty() { return; }
+    {
+        let _g: mutex::MutexGuard[i32] = _GRANTS_LOCK.lock();
+        _revoke_grant_session(_GRANTS, session_id);
+    }
+}
+
 // Build a session-scoped ACP `mcpServers` JSON entry for `desk420-browser`,
-// minting a fresh 192-bit CSPRNG bearer token bound specifically to `cwd`.
-fn acp_mcp_server_entry_for(cwd: str) -> option::Option[json::Value] {
-    if !_RUNNING || !_GRANT_TX_LIVE { return option::Option[json::Value]::None; }
+// reusing any existing bearer token for `session_id` (so repeated `session/load`
+// calls never leak or evict active tokens) or minting a fresh 192-bit CSPRNG token.
+fn acp_mcp_server_entry_for(session_id: str, cwd: str) -> option::Option[json::Value] {
+    if !_RUNNING || !_GRANTS_LIVE { return option::Option[json::Value]::None; }
     guard let option::Option::Some(tok) = crypto::random_hex(24 as usize) else {
         return option::Option[json::Value]::None;
     };
-    let auth_hdr: text::Text = "Bearer ${tok.view()}";
-    let _ = _GRANT_TX.send(_SessionGrant {
-        auth_hdr: auth_hdr.clone(),
-        cwd: text::from_str(cwd),
-    });
+    let candidate_hdr: text::Text = "Bearer ${tok.view()}";
+    let eff_sid: text::Text = if session_id.is_empty() {
+        next_pending_session_key()
+    } else {
+        text::from_str(session_id)
+    };
+    var auth_hdr: text::Text = text::from_str("");
+    {
+        let _g: mutex::MutexGuard[i32] = _GRANTS_LOCK.lock();
+        auth_hdr = _upsert_grant(_GRANTS, eff_sid.view(), cwd, candidate_hdr.view());
+    }
 
     var hdr: vec::Vec[json::Member] = vec::new::[json::Member]();
     let _ = hdr.append(json::Member::new("name", json::Value::text("Authorization")));
@@ -1113,22 +1256,35 @@ fn url_policy_allows_web_and_confines_file_urls_canonically() {
     // Empty cwd -> REFUSED.
     assert !check_url_policy("file:///tmp/desk420-policy-repo/index.html", "").is_empty();
 
-    // Per-session grant matching isolates credentials by session cwd.
+    // Per-session grant matching isolates credentials by session_id and cwd,
+    // reuses tokens on repeated loads, rebinds pending keys, and revokes on delete.
     var grants: vec::Vec[_SessionGrant] = vec::new::[_SessionGrant]();
-    let _ = grants.append(_SessionGrant { auth_hdr: text::from_str("Bearer tok-a"), cwd: text::from_str("/work/a") });
-    let _ = grants.append(_SessionGrant { auth_hdr: text::from_str("Bearer tok-b"), cwd: text::from_str("/work/b") });
+    let tok_a1: text::Text = _upsert_grant(grants, "sess-a", "/work/a", "Bearer tok-a");
+    let tok_a2: text::Text = _upsert_grant(grants, "sess-a", "/work/a", "Bearer tok-a-dup");
+    assert tok_a1.equals("Bearer tok-a");
+    assert tok_a2.equals("Bearer tok-a");
+    assert grants.count() == (1 as usize);
+
+    let _ = _upsert_grant(grants, "pending-1", "/work/b", "Bearer tok-b");
+    _rebind_grant_session(grants, "pending-1", "sess-b");
     match _match_grant(grants, "Bearer tok-a") {
-        option::Option::Some(c) => { assert c.equals("/work/a"); }
+        option::Option::Some(g) => { assert g.session_id.equals("sess-a") && g.cwd.equals("/work/a"); }
         option::Option::None => { assert false; }
     }
     match _match_grant(grants, "Bearer tok-b") {
-        option::Option::Some(c) => { assert c.equals("/work/b"); }
+        option::Option::Some(g) => { assert g.session_id.equals("sess-b") && g.cwd.equals("/work/b"); }
         option::Option::None => { assert false; }
     }
     match _match_grant(grants, "Bearer wrong") {
-        option::Option::Some(_c) => { assert false; }
+        option::Option::Some(_g) => { assert false; }
         option::Option::None => {}
     }
+    _revoke_grant_session(grants, "sess-a");
+    match _match_grant(grants, "Bearer tok-a") {
+        option::Option::Some(_g) => { assert false; }
+        option::Option::None => {}
+    }
+    assert grants.count() == (1 as usize);
 
     let _ = fs::remove_file("/tmp/desk420-policy-repo/escape.txt");
     let _ = fs::remove_file("/tmp/desk420-policy-repo/index.html");
@@ -1167,4 +1323,72 @@ fn mcp_dispatch_handles_initialize_tools_list_ping_and_unknown_method() {
         return;
     };
     assert r3.contains("-32601");
+}
+
+#[test]
+fn http_server_checks_auth_before_body_and_handles_concurrent_stalled_client() {
+    assert start();
+    assert _GRANTS_LIVE;
+    let tok: str = "Bearer test-live-concurrent-tok";
+    {
+        let _g: mutex::MutexGuard[i32] = _GRANTS_LOCK.lock();
+        let _ = _upsert_grant(_GRANTS, "sess-http-test", "/tmp", tok);
+    }
+
+    // 1. Open a stalled connection that never finishes sending headers.
+    guard let result::Result::Ok(stalled) = net::connect_tcp("127.0.0.1", _PORT) else {
+        assert false;
+        return;
+    };
+    var stalled_s: net::TcpStream = stalled;
+    let partial_str: str = "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\n";
+    var partial_b: vec::Vec[u8] = vec::new::[u8]();
+    let _ = partial_b.extend_from_raw({ #str_ptr(partial_str) }, partial_str.count());
+    let _ = stalled_s.write_all(partial_b);
+
+    // 2. While `stalled_s` is open and stalled, an unauthenticated request claiming
+    //    a 1MB body without sending any body bytes must immediately get 401 (auth-before-body).
+    guard let result::Result::Ok(unauth) = net::connect_tcp("127.0.0.1", _PORT) else {
+        stalled_s.close();
+        assert false;
+        return;
+    };
+    var unauth_s: net::TcpStream = unauth;
+    let bad_req: str = "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer wrong\r\nContent-Length: 1000000\r\n\r\n";
+    var bad_b: vec::Vec[u8] = vec::new::[u8]();
+    let _ = bad_b.extend_from_raw({ #str_ptr(bad_req) }, bad_req.count());
+    let _ = unauth_s.write_all(bad_b);
+    match unauth_s.read_to_end() {
+        result::Result::Ok(resp_b) => {
+            assert resp_b.as_byte_view().contains("401 Unauthorized");
+        }
+        result::Result::Err(_) => { assert false; }
+    }
+    unauth_s.close();
+
+    // 3. Meanwhile, an authenticated ping must succeed concurrently without being blocked by `stalled_s`.
+    guard let result::Result::Ok(good) = net::connect_tcp("127.0.0.1", _PORT) else {
+        stalled_s.close();
+        assert false;
+        return;
+    };
+    var good_s: net::TcpStream = good;
+    let ping_body: str = "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ping\"}";
+    let ping_len: usize = ping_body.count();
+    let good_req: text::Text = "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: ${tok}\r\nContent-Length: ${ping_len}\r\n\r\n${ping_body}";
+    var good_b: vec::Vec[u8] = vec::new::[u8]();
+    let gv: str = good_req.view();
+    let _ = good_b.extend_from_raw({ #str_ptr(gv) }, gv.count());
+    let _ = good_s.write_all(good_b);
+    match good_s.read_to_end() {
+        result::Result::Ok(resp_b) => {
+            let rv: str = resp_b.as_byte_view();
+            assert rv.contains("200 OK");
+            assert rv.contains("\"id\":7");
+        }
+        result::Result::Err(_) => { assert false; }
+    }
+    good_s.close();
+    stalled_s.close();
+    revoke_session("sess-http-test");
 }

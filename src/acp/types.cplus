@@ -410,6 +410,7 @@ struct PermissionRequest {
     kind: ToolKind,
     command: text::Text,
     description: text::Text,
+    target_paths: vec::Vec[text::Text],
     options: vec::Vec[PermissionOption],
 }
 
@@ -1285,6 +1286,7 @@ fn decode_permission_request(rpc_id: wire::JsonRpcId, params: json::Value) -> op
     var kind: ToolKind = ToolKind::Other;
     var command: text::Text = text::from_str("");
     var description: text::Text = text::from_str("");
+    var target_paths: vec::Vec[text::Text] = vec::new::[text::Text]();
 
     var kind_str: text::Text = text::from_str("");
     if let option::Option::Some(tc) = params.value(for_key: "toolCall") {
@@ -1294,6 +1296,41 @@ fn decode_permission_request(rpc_id: wire::JsonRpcId, params: json::Value) -> op
         if let option::Option::Some(ri) = tc.value(for_key: "rawInput") {
             command = ri.field_str("command", "");
             description = ri.field_str("description", "");
+            let p_fp: text::Text = ri.field_str("file_path", "");
+            if !p_fp.is_empty() { let _ = target_paths.append(p_fp); }
+            let p_p: text::Text = ri.field_str("path", "");
+            if !p_p.is_empty() { let _ = target_paths.append(p_p); }
+            let p_fpc: text::Text = ri.field_str("filePath", "");
+            if !p_fpc.is_empty() { let _ = target_paths.append(p_fpc); }
+            let p_dir: text::Text = ri.field_str("directory", "");
+            if !p_dir.is_empty() { let _ = target_paths.append(p_dir); }
+            let p_d: text::Text = ri.field_str("dir", "");
+            if !p_d.is_empty() { let _ = target_paths.append(p_d); }
+            let p_root: text::Text = ri.field_str("root", "");
+            if !p_root.is_empty() { let _ = target_paths.append(p_root); }
+            let p_fn: text::Text = ri.field_str("filename", "");
+            if !p_fn.is_empty() { let _ = target_paths.append(p_fn); }
+            if let option::Option::Some(pa) = ri.value(for_key: "paths") {
+                var pi: usize = 0 as usize;
+                while pi < pa.item_count() {
+                    if let option::Option::Some(pv) = pa.item(at: pi) {
+                        if let option::Option::Some(pt) = pv.as_text() {
+                            if !pt.is_empty() { let _ = target_paths.append(pt); }
+                        }
+                    }
+                    pi = pi +% (1 as usize);
+                }
+            }
+        }
+        if let option::Option::Some(locs) = tc.value(for_key: "locations") {
+            var li: usize = 0 as usize;
+            while li < locs.item_count() {
+                if let option::Option::Some(loc) = locs.item(at: li) {
+                    let lp: text::Text = loc.field_str("path", "");
+                    if !lp.is_empty() { let _ = target_paths.append(lp); }
+                }
+                li = li +% (1 as usize);
+            }
         }
     }
     if !kind_str.is_empty() {
@@ -1325,6 +1362,7 @@ fn decode_permission_request(rpc_id: wire::JsonRpcId, params: json::Value) -> op
         kind: kind,
         command: command,
         description: description,
+        target_paths: target_paths,
         options: options,
     });
 }

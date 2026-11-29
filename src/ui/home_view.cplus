@@ -553,6 +553,7 @@ impl HomeView {
         this.composer_has_text = false;
         let _ta: text_area::TextArea = ta.set_text("").set_placeholder(style::COMPOSER_PLACEHOLDER);
         this.popup.hide();
+        engine::clear_external_link_notice();
         if has_files {
             let prompt_txt: str = if trimmed.is_empty() { "Please inspect the attached files." } else { trimmed };
             engine::send_prompt_with_attachments(prompt_txt, this.files.take_all());
@@ -587,6 +588,28 @@ impl HomeView {
         this.project_paths = pickers::fill_project("home:cwd");
     }
 
+    fn _sync_external_prefill(ref this) {
+        let notice: text::Text = engine::external_link_notice();
+        let has_notice: bool = !notice.is_empty();
+        if has_notice {
+            style::set_label("home:external_link_label", notice.view());
+        }
+        style::show("home:external_link_bar", has_notice);
+
+        let prefill: text::Text = engine::rewound_prompt();
+        if !prefill.is_empty() {
+            engine::clear_rewound_prompt();
+            if let option::Option::Some(ta) = text_area::find("home:composer") {
+                let _ta: text_area::TextArea = ta.set_text(prefill.view());
+            }
+            this._sync_composer();
+        }
+    }
+
+    fn on_dismiss_external_link(ref this, _sender: *u8) {
+        engine::clear_external_link_notice();
+    }
+
     fn on_status_changed(ref this, ev: engine::EngineStateEvent) {
         if !engine::active_session_id().is_empty() { return; }
         let ch: engine::EngineChange = ev.change;
@@ -594,6 +617,9 @@ impl HomeView {
             this._sync_lists();
             this._sync_pickers();
             this._sync_engine();
+            this._sync_external_prefill();
+        } else if ch == engine::EngineChange::Rewind {
+            this._sync_external_prefill();
         } else if ch == engine::EngineChange::Status || ch == engine::EngineChange::Config {
             this._sync_pickers();
             this._sync_engine();
@@ -698,6 +724,27 @@ impl HomeView: component::Component {
                     text_color: style::ink(),
                     max_lines: 1 as i64)
                         .margin_edge(flex::Edge::Bottom, 6.0f64)
+                    hstack(key: "home:external_link_bar") {
+                        style::dot(7.0f64, style::lime())
+                        label("", key: "home:external_link_label",
+                        font_size: 12.5f64,
+                        font_weight: vocab::FontWeight::Medium,
+                        text_color: style::ink(),
+                        line_break: vocab::LineBreak::WordWrap,
+                        max_lines: 2 as i64)
+                            .grow(1.0f64)
+                            .shrink(1.0f64)
+                        style::outline_button("Dismiss", "home:external_link_dismiss",
+                        height: 24.0f64,
+                        on_click: this.on_dismiss_external_link)
+                            .shrink(0.0f64)
+                    }
+                    .align(flex::Align::Center)
+                        .gap(10.0f64)
+                        .padding_edge(flex::Edge::Horizontal, 14.0f64)
+                        .padding_edge(flex::Edge::Vertical, 10.0f64)
+                        .set_background_color(style::lime_wash())
+                        .set_corner_radius(vocab::Corners::all(10.0f64))
                     this._composer()
                     this.popup.build(on_pick: this.on_popup_pick)
 
@@ -836,6 +883,7 @@ impl HomeView: component::Lifecycle {
         this._sync_pickers();
         this._sync_engine();
         this._sync_usage();
+        this._sync_external_prefill();
     }
 }
 

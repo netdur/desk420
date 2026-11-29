@@ -854,6 +854,7 @@ fn sidebar_sorts_needs_you_and_pinned_first_and_filters_by_project_and_search() 
         kind: types::ToolKind::Execute,
         command: text::from_str("rm a.txt"),
         description: text::from_str(""),
+        target_paths: vec::new::[text::Text](),
         options: vec::new::[types::PermissionOption](),
     });
 

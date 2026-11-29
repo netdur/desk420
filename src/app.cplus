@@ -642,9 +642,10 @@ fn _on_deep_link(raw_url: str, _ctx: *u8) {
         DeepLinkAction::NewChat(cwd, prompt) => {
             let use_cwd: text::Text = if cwd.is_empty() { sessions::selected_project() } else { cwd };
             engine::new_chat(cwd: use_cwd.view());
-            if !prompt.is_empty() {
-                engine::set_prefill_prompt(prompt.view());
-            }
+            // Always force Ask approval mode for externally initiated chats,
+            // and mark the folder/prompt clearly in the UI before sending.
+            engine::set_approval_mode(engine::ApprovalMode::Ask);
+            engine::set_external_deep_link(use_cwd.view(), prompt.view());
         }
         DeepLinkAction::OpenBrowser(target) => {
             let cwd: text::Text = engine::active_cwd();

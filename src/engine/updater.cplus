@@ -8,6 +8,8 @@ import "facet/services" as services;
 import "facet_runtime/runtime" as runtime;
 import "http/http" as http;
 import "json/json" as json;
+import "stdlib/atomic" as atomic;
+import "stdlib/box" as box;
 import "stdlib/fs" as fs;
 import "stdlib/option" as option;
 import "stdlib/process" as process;
@@ -141,27 +143,32 @@ fn check_latest_release_sync() -> UpdateCheckResult {
     };
 }
 
-static _CHECKING: bool = false;
-static _PENDING_RES_LIVE: bool = false;
-static _PENDING_RES: UpdateCheckResult = #zero::[UpdateCheckResult]();
+// Accessed atomically across main & worker threads: 0 = idle, 1 = checking.
+static _CHECKING: i32 = 0 as i32;
+// Main-thread only: URL for the most recently presented Available alert.
+static _LAST_URL_LIVE: bool = false;
+static _LAST_URL: text::Text = #zero::[text::Text]();
 
 fn _on_update_alert(index: i32, _ctx: *u8) {
     engine::refocus_main_window();
-    if index == (0 as i32) && _PENDING_RES_LIVE && !_PENDING_RES.url.is_empty() {
-        prefs::open_url(_PENDING_RES.url.view());
+    if index == (0 as i32) && _LAST_URL_LIVE && !_LAST_URL.is_empty() {
+        prefs::open_url(_LAST_URL.view());
     }
 }
 
-fn _present_update_on_main(_ctx: *u8) {
-    _CHECKING = false;
-    if !_PENDING_RES_LIVE { return; }
-    match _PENDING_RES.kind {
+fn _present_update_on_main(raw_ctx: *u8) {
+    { atomic::store_i32(#addr_of(_CHECKING), 0 as i32, atomic::Ordering::SeqCst); }
+    if raw_ctx.is_null() { return; }
+    let res: UpdateCheckResult = box::from_raw::[UpdateCheckResult](raw_ctx).unwrap();
+    match res.kind {
         UpdateKind::UpToDate => {
             let msg: text::Text = "You are running Desk420 v${version::VERSION}, the latest version.";
             runtime::alert("Desk420 is up to date", msg.view(), "OK");
         }
         UpdateKind::Available => {
-            let msg: text::Text = "Desk420 ${_PENDING_RES.latest_tag.view()} is available (you have v${version::VERSION}).\n\nHomebrew users can run: brew upgrade --cask desk420";
+            _LAST_URL = res.url.clone();
+            _LAST_URL_LIVE = true;
+            let msg: text::Text = "Desk420 ${res.latest_tag.view()} is available (you have v${version::VERSION}).\n\nHomebrew users can run: brew upgrade --cask desk420";
             runtime::alert(
                 "Update available",
                 msg.view(),
@@ -171,24 +178,30 @@ fn _present_update_on_main(_ctx: *u8) {
             );
         }
         UpdateKind::Error => {
-            runtime::alert("Could not check for updates", _PENDING_RES.detail.view(), "OK");
+            runtime::alert("Could not check for updates", res.detail.view(), "OK");
         }
     }
 }
 
 fn _check_worker(_arg: i32) -> i32 {
     let res: UpdateCheckResult = check_latest_release_sync();
-    _PENDING_RES = res;
-    _PENDING_RES_LIVE = true;
     if services::has_main_hop() {
-        services::run_on_main(_present_update_on_main, 0 as *u8);
+        match box::new::[UpdateCheckResult](res) {
+            option::Option::Some(b) => {
+                services::run_on_main(_present_update_on_main, b.into_raw() as *u8);
+                return 0 as i32;
+            }
+            option::Option::None => {}
+        }
     }
+    // No main hop (headless/tests) or allocation failed: never leave `_CHECKING` stuck.
+    { atomic::store_i32(#addr_of(_CHECKING), 0 as i32, atomic::Ordering::SeqCst); }
     return 0 as i32;
 }
 
 fn check_for_updates_async() {
-    if _CHECKING { return; }
-    _CHECKING = true;
+    let prev: i32 = { atomic::compare_exchange_i32(#addr_of(_CHECKING), 0 as i32, 1 as i32, atomic::Ordering::SeqCst) };
+    if prev != (0 as i32) { return; }
     let _h: thread::JoinHandle[i32] = thread::spawn_with::[i32, i32](0 as i32, _check_worker);
 }
 
