@@ -369,13 +369,14 @@ impl MainScreen {
         return true;
     }
 
-    fn on_new_in_project(ref this, _sender: *u8) -> bool {
+    fn on_new_chat(ref this, _sender: *u8) -> bool {
         let cwd: text::Text = engine::active_cwd();
-        if !cwd.is_empty() {
+        if !cwd.is_empty() && !cwd.contains(".desk420/chats") {
             sessions::set_selected_project(cwd.view());
             engine::new_chat(cwd: cwd.view());
         } else {
-            engine::new_chat();
+            let proj: text::Text = sessions::selected_project();
+            engine::new_chat(cwd: proj.view());
         }
         return true;
     }
@@ -427,15 +428,6 @@ impl MainScreen {
         }
     }
 
-    // A borderless MaterialSymbolsOutlined title-bar button (28x28 hit area,
-    // optically sized 17.5pt glyph).
-    fn _bar_circle(ref this, sym: u32, title: str, key: str,
-    on_click: fn(*u8, *u8) -> bool, on_click_ctx: *u8 = 0 as *u8) -> core::Node {
-        return style::circle_icon(sym, key, title: title,
-        size: 28.0f64, icon_size: 17.5f64,
-        on_click: on_click, on_click_ctx: on_click_ctx);
-    }
-
     // The `⋯` Extra Grok Actions menu button: matching borderless Material
     // glyph with a near-transparent native NSPopUpButton overlaid.
     fn _bar_more_menu(ref this) -> core::Node {
@@ -470,6 +462,15 @@ impl MainScreen {
     fn on_retry(ref this, _sender: *u8) { engine::retry(); }
 }
 
+// A borderless MaterialSymbolsOutlined title-bar button (28x28 hit area,
+// optically sized 17.5pt glyph).
+fn _bar_circle(sym: u32, title: str, key: str,
+on_click: fn(*u8, *u8) -> bool, on_click_ctx: *u8 = 0 as *u8) -> core::Node {
+    return style::circle_icon(sym, key, title: title,
+    size: 28.0f64, icon_size: 17.5f64,
+    on_click: on_click, on_click_ctx: on_click_ctx);
+}
+
 impl MainScreen: component::Component {
     fn build(ref this) -> core::Node {
         var root: core::Node = @ui {
@@ -477,8 +478,10 @@ impl MainScreen: component::Component {
                 // ── Title bar ──
                 hstack(key: "bar:title") {
                     window_buttons(key: "bar:window-buttons")
-                    this._bar_circle(icons::dock_to_left, "Toggle Sidebar", "bar:toggle_sidebar", this.on_toggle_sidebar)
+                    _bar_circle(icons::dock_to_left, "Toggle Sidebar", "bar:toggle_sidebar", this.on_toggle_sidebar)
                         .margin_edge(flex::Edge::Left, 10.0f64)
+                    _bar_circle(icons::edit_square, "New Chat (⌘N)", "bar:new_chat", this.on_new_chat)
+                        .margin_edge(flex::Edge::Left, 2.0f64)
                     label("Desk420", key: "bar:app",
                     font_size: 17.0f64,
                     font_weight: vocab::FontWeight::Bold,
@@ -555,10 +558,9 @@ impl MainScreen: component::Component {
 
                     // Right-aligned common chat actions + Grok menu
                     hstack(key: "bar:actions") {
-                        this._bar_circle(icons::keep, "Pin conversation", "bar:pin", this.on_pin_active)
-                        this._bar_circle(icons::undo, "Rewind last turn", "bar:rewind", this.on_rewind_active)
-                        this._bar_circle(icons::collapse_content, "Compact conversation (/compact)", "bar:compact", this.on_compact_active)
-                        this._bar_circle(icons::edit_square, "New chat in this project", "bar:new_in_project", this.on_new_in_project)
+                        _bar_circle(icons::keep, "Pin conversation", "bar:pin", this.on_pin_active)
+                        _bar_circle(icons::undo, "Rewind last turn", "bar:rewind", this.on_rewind_active)
+                        _bar_circle(icons::collapse_content, "Compact conversation (/compact)", "bar:compact", this.on_compact_active)
                         this._bar_more_menu()
                     }
                     .align(flex::Align::Center)
@@ -567,7 +569,7 @@ impl MainScreen: component::Component {
 
                     style::tag("Grok CLI", key: "bar:cli")
                         .margin_edge(flex::Edge::Left, 6.0f64)
-                    this._bar_circle(icons::dock_to_right, "Toggle Inspector", "bar:toggle_panel", this.on_toggle_panel)
+                    _bar_circle(icons::dock_to_right, "Toggle Inspector", "bar:toggle_panel", this.on_toggle_panel)
                         .margin_edge(flex::Edge::Left, 2.0f64)
                 }
                 .height(46.0f64)

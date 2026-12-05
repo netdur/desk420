@@ -303,6 +303,7 @@ static _BROWSER: BrowserPref = #zero::[BrowserPref]();            // System — 
 static _EDITOR: EditorPref = #zero::[EditorPref]();               // System — the first variant
 static _SEND_KEY: SendKeyPref = #zero::[SendKeyPref]();           // Return — the first variant
 static _EXPAND_THINKING: bool = false;
+static _BROWSER_PERSIST: bool = false;
 static _AGENT_ACCESS: AgentAccessPref = #zero::[AgentAccessPref](); // initialized in _ensure() -> Ask by default
 static _CUSTOM_ALLOWLIST: text::Text = #zero::[text::Text]();
 static _PATH: text::Text = #zero::[text::Text]();
@@ -324,12 +325,18 @@ fn browser_launcher_path() -> text::Text {
     return path::join(base: dir.view(), child: "open-browser.sh");
 }
 
+fn browser_history_path() -> text::Text {
+    let dir: text::Text = _desk420_dir();
+    return path::join(base: dir.view(), child: "browser_history.json");
+}
+
 struct Prefs {
     appearance: AppearancePref,
     browser: BrowserPref,
     editor: EditorPref,
     send_key: SendKeyPref,
     expand_thinking: bool,
+    browser_persist: bool,
     agent_access: AgentAccessPref,
     custom_allowlist: text::Text,
 }
@@ -342,6 +349,7 @@ impl Prefs {
             editor: EditorPref::System,
             send_key: SendKeyPref::Return,
             expand_thinking: false,
+            browser_persist: false,
             agent_access: AgentAccessPref::Ask,
             custom_allowlist: text::from_str(""),
         };
@@ -359,6 +367,7 @@ fn parse_prefs(raw: str) -> Prefs {
         editor: EditorPref::from_word(root.field_str("editor", "").view()),
         send_key: SendKeyPref::from_word(root.field_str("send_key", "").view()),
         expand_thinking: root.field_bool("expand_thinking", false),
+        browser_persist: root.field_bool("browser_persist", false),
         agent_access: AgentAccessPref::from_word(root.field_str("agent_access", "").view()),
         custom_allowlist: root.field_str("custom_allowlist", ""),
     };
@@ -375,8 +384,9 @@ fn _ensure() {
     _EDITOR = loaded.editor;
     _SEND_KEY = loaded.send_key;
     _EXPAND_THINKING = loaded.expand_thinking;
+    _BROWSER_PERSIST = loaded.browser_persist;
     _AGENT_ACCESS = loaded.agent_access;
-    _CUSTOM_ALLOWLIST = loaded.custom_allowlist;
+    _CUSTOM_ALLOWLIST = loaded.custom_allowlist.clone();
 }
 
 fn _read(p: str) -> text::Text {
@@ -386,13 +396,14 @@ fn _read(p: str) -> text::Text {
     };
 }
 
-fn render(a: AppearancePref, b: BrowserPref = BrowserPref::System, sk: SendKeyPref = SendKeyPref::Return, expand_think: bool = false, access: AgentAccessPref = AgentAccessPref::Ask, ed: EditorPref = EditorPref::System, extra_allow: str = "") -> text::Text {
+fn render(a: AppearancePref, b: BrowserPref = BrowserPref::System, sk: SendKeyPref = SendKeyPref::Return, expand_think: bool = false, access: AgentAccessPref = AgentAccessPref::Ask, ed: EditorPref = EditorPref::System, extra_allow: str = "", browser_persist: bool = false) -> text::Text {
     var m: vec::Vec[json::Member] = vec::new::[json::Member]();
     let _ = m.append(json::Member::new("appearance", json::Value::text(a.word())));
     let _ = m.append(json::Member::new("browser", json::Value::text(b.word())));
     let _ = m.append(json::Member::new("editor", json::Value::text(ed.word())));
     let _ = m.append(json::Member::new("send_key", json::Value::text(sk.word())));
     let _ = m.append(json::Member::new("expand_thinking", json::Value::boolean(expand_think)));
+    let _ = m.append(json::Member::new("browser_persist", json::Value::boolean(browser_persist)));
     let _ = m.append(json::Member::new("agent_access", json::Value::text(access.word())));
     let _ = m.append(json::Member::new("custom_allowlist", json::Value::text(extra_allow)));
     return json::Value::object(m).to_text();
@@ -401,7 +412,7 @@ fn render(a: AppearancePref, b: BrowserPref = BrowserPref::System, sk: SendKeyPr
 fn _save() {
     let dir: str = path::parent(_PATH.view());
     if dir != "" { let _ = fs::create_dir_all(dir); }
-    let body: text::Text = render(_APPEARANCE, _BROWSER, _SEND_KEY, _EXPAND_THINKING, _AGENT_ACCESS, _EDITOR, _CUSTOM_ALLOWLIST.view());
+    let body: text::Text = render(_APPEARANCE, _BROWSER, _SEND_KEY, _EXPAND_THINKING, _AGENT_ACCESS, _EDITOR, _CUSTOM_ALLOWLIST.view(), _BROWSER_PERSIST);
     let _ = fs::write_string(_PATH.view(), body.view());
 }
 
@@ -501,6 +512,17 @@ fn expand_thinking() -> bool {
 fn set_expand_thinking(v: bool) {
     _ensure();
     _EXPAND_THINKING = v;
+    _save();
+}
+
+fn browser_persist() -> bool {
+    _ensure();
+    return _BROWSER_PERSIST;
+}
+
+fn set_browser_persist(v: bool) {
+    _ensure();
+    _BROWSER_PERSIST = v;
     _save();
 }
 
@@ -611,12 +633,14 @@ fn send_key_and_expand_thinking_round_trip_with_defaults() {
     let empty: Prefs = parse_prefs("");
     assert empty.send_key == SendKeyPref::Return;
     assert !empty.expand_thinking;
+    assert !empty.browser_persist;
     assert empty.agent_access == AgentAccessPref::Ask;
     assert parse_prefs("{\"agent_access\":\"bogus\"}").agent_access == AgentAccessPref::Ask;
-    let saved: text::Text = render(AppearancePref::System, BrowserPref::System, SendKeyPref::CmdReturn, true, AgentAccessPref::Open);
+    let saved: text::Text = render(AppearancePref::System, BrowserPref::System, SendKeyPref::CmdReturn, true, AgentAccessPref::Open, browser_persist: true);
     let p: Prefs = parse_prefs(saved.view());
     assert p.send_key == SendKeyPref::CmdReturn;
     assert p.expand_thinking;
+    assert p.browser_persist;
     assert p.agent_access == AgentAccessPref::Open;
     assert SendKeyPref::from_index(SendKeyPref::CmdReturn.to_index()) == SendKeyPref::CmdReturn;
     assert AgentAccessPref::from_index(AgentAccessPref::Off.to_index()) == AgentAccessPref::Off;

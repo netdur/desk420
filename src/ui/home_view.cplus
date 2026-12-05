@@ -248,12 +248,13 @@ impl HomeView {
     fn _sync_engine(ref this) {
         let kind: engine::StatusKind = engine::status_kind();
         let ready: bool = match kind { engine::StatusKind::Ready => true, _ => false };
-        let status_txt: text::Text = if ready {
-            text::from_str("Connected")
-        } else {
-            let d: text::Text = engine::status_detail();
-            if d.is_empty() { text::from_str("Starting…") } else { d }
-        };
+        var status_txt: text::Text = text::from_str("Connected");
+        if !ready {
+            status_txt = engine::status_detail();
+            if status_txt.is_empty() {
+                status_txt = text::from_str("Starting…");
+            }
+        }
         style::set_label("home:engine_status", status_txt.view());
         if let option::Option::Some(dn) = mount::find("home:engine_dot") {
             core::set_background_color(dn, if ready { style::ok_green() } else { style::faint() });
@@ -779,6 +780,7 @@ impl HomeView: component::Component {
                                 .set_background_color(style::chip())
                                 .set_corner_radius(vocab::Corners::all(7.0f64))
                                 .set_tooltip("Add project folder (⌘O)")
+                                .set_accessibility_label("Add project folder")
                                 .gesture(on_click: this.on_add_project)
                         }
                         .align(flex::Align::Center)

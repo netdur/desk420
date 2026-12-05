@@ -72,8 +72,16 @@ fn place_on_active_screen(w: window::Window) {
     });
 }
 
+fn _effective_project_cwd() -> text::Text {
+    let active: text::Text = engine::active_cwd();
+    if !active.is_empty() && !active.contains(".desk420/chats") {
+        return active;
+    }
+    return sessions::selected_project();
+}
+
 fn _project_badge_text() -> text::Text {
-    let proj: text::Text = sessions::selected_project();
+    let proj: text::Text = _effective_project_cwd();
     if proj.is_empty() { return text::from_str("General"); }
     let base: str = path::file_name(proj.view());
     if base.is_empty() { return proj; }
@@ -119,7 +127,7 @@ impl QuickAskScreen {
         let trimmed: str = raw.view().trim();
         if trimmed.is_empty() { return; }
 
-        let proj: text::Text = sessions::selected_project();
+        let proj: text::Text = _effective_project_cwd();
         engine::new_chat(cwd: proj.view());
         engine::send_prompt(trimmed);
 

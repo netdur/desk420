@@ -13,6 +13,7 @@ import "facet/facet" as core;
 import "facet/gestures" as gestures;
 import "facet/icons" as icons;
 import "facet/list" as m_list;
+import "facet/mount" as mount;
 import "facet/text_button" as m_text_button;
 import "facet/text_field" as text_field;
 import "facet/vocabulary" as vocab;
@@ -641,7 +642,7 @@ impl Sidebar {
                     color: if this.select_mode { style::lime() } else { style::muted() },
                     on_click: this.on_toggle_select)
                     style::circle_icon(icons::search, "side:search_btn",
-                    title: "Search conversations (⌘K)",
+                    title: "Search conversations (⇧⌘F)",
                     size: 24.0f64, icon_size: 16.0f64,
                     color: style::muted(),
                     on_click: this.on_search_open)
@@ -968,6 +969,9 @@ impl Sidebar {
 
     fn on_toggle_select(ref this, _sender: *u8) -> bool {
         this.select_mode = !this.select_mode;
+        if this.select_mode {
+            this._close_search();
+        }
         this.selected_sids.clear();
         this.selected_folders.clear();
         this._sync();
@@ -1233,7 +1237,19 @@ impl Sidebar {
     }
 
     fn on_search_open(ref this, _sender: *u8) -> bool {
-        open_search();
+        let bar: *core::Node = mount::node("side:search_bar");
+        let is_open: bool = bar.is_not_null() && !core::is_hidden(bar);
+        if is_open {
+            this._close_search();
+        } else {
+            if this.select_mode {
+                this.select_mode = false;
+                this.selected_sids.clear();
+                this.selected_folders.clear();
+                this._sync();
+            }
+            open_search();
+        }
         return true;
     }
 
@@ -1464,6 +1480,8 @@ impl Sidebar: component::Component {
                         style::usage_bar("side:bar")
                     }
                     .gap(8.0f64)
+                        .set_tooltip("Account & usage")
+                        .set_accessibility_label("Account & usage")
                         .gesture(on_click: this.on_toggle_account_pop)
                     hstack {
                         label("", key: "side:reset", font_size: 13.5f64, text_color: style::muted(),

@@ -6,6 +6,7 @@
 // - Dragging files over the composer card highlights its border in lime and shows a
 //   "Drop files or images to attach" hint; dropping adds every file immediately.
 
+import "events/events" as events;
 import "facet/bordered" as m_bordered;
 import "facet/component" as component;
 import "facet/elements" as ui;
@@ -191,49 +192,103 @@ fn _read_clipboard_image_file() -> option::Option[text::Text] {
 }
 
 struct _PasteImageJob {
+    owner_id: u64,
+    staged: vec::Vec[types::Attachment],
     loaded: vec::Vec[types::Attachment],
+    done: events::Signal[u64],
 }
 
 impl _PasteImageJob: services::Job {
     fn run(ref this) {
-        this.loaded.remove_all();
+        this.staged.remove_all();
         if let option::Option::Some(p) = _read_clipboard_image_file() {
             if let option::Option::Some(att) = _load_one_attachment(p.view()) {
-                let _ = this.loaded.append(att);
+                let _ = this.staged.append(att);
             }
         }
     }
 
-    fn apply(ref this) {}
+    fn apply(ref this) {
+        this.loaded.remove_all();
+        for att in this.staged.drain() {
+            let _ = this.loaded.append(att);
+        }
+        this.done.emit(this.owner_id);
+    }
 }
 
 struct _LoadAttachmentsJob {
+    owner_id: u64,
     paths: vec::Vec[text::Text],
+    staged: vec::Vec[types::Attachment],
     loaded: vec::Vec[types::Attachment],
+    done: events::Signal[u64],
 }
 
 impl _LoadAttachmentsJob: services::Job {
     fn run(ref this) {
-        this.loaded.remove_all();
+        this.staged.remove_all();
         var i: usize = 0 as usize;
         while i < this.paths.count() {
             if let option::Option::Some(pp) = this.paths.at_ptr(i) {
                 if let option::Option::Some(att) = _load_one_attachment((*pp).view()) {
-                    let _ = this.loaded.append(att);
+                    let _ = this.staged.append(att);
                 }
             }
             i = i +% (1 as usize);
         }
     }
 
-    fn apply(ref this) {}
+    fn apply(ref this) {
+        this.loaded.remove_all();
+        for att in this.staged.drain() {
+            let _ = this.loaded.append(att);
+        }
+        this.done.emit(this.owner_id);
+    }
+}
+
+static _ATT_JOBS_LIVE: bool = false;
+static _LOAD_JOB: _LoadAttachmentsJob = #zero::[_LoadAttachmentsJob]();
+static _PASTE_JOB: _PasteImageJob = #zero::[_PasteImageJob]();
+static _NEXT_ATT_OWNER: u64 = 1 as u64;
+
+fn _ensure_att_jobs() {
+    if !_ATT_JOBS_LIVE {
+        _LOAD_JOB = _LoadAttachmentsJob {
+            owner_id: 0 as u64,
+            paths: vec::new::[text::Text](),
+            staged: vec::new::[types::Attachment](),
+            loaded: vec::new::[types::Attachment](),
+            done: events::Signal[u64]::new(),
+        };
+        _PASTE_JOB = _PasteImageJob {
+            owner_id: 0 as u64,
+            staged: vec::new::[types::Attachment](),
+            loaded: vec::new::[types::Attachment](),
+            done: events::Signal[u64]::new(),
+        };
+        _ATT_JOBS_LIVE = true;
+    }
+}
+
+fn _watch_load_job(f: fn(u64, *u8), ctx: *u8 = 0 as *u8) -> events::SignalSubscription[u64] {
+    _ensure_att_jobs();
+    return _LOAD_JOB.done.on(f, ctx: ctx);
+}
+
+fn _watch_paste_job(f: fn(u64, *u8), ctx: *u8 = 0 as *u8) -> events::SignalSubscription[u64] {
+    _ensure_att_jobs();
+    return _PASTE_JOB.done.on(f, ctx: ctx);
 }
 
 struct Attachments {
+    owner_id: u64,
     items: vec::Vec[types::Attachment],
     queued_paths: vec::Vec[text::Text],
-    load_job: _LoadAttachmentsJob,
-    paste_job: _PasteImageJob,
+    load_sub: events::SignalSubscription[u64],
+    paste_sub: events::SignalSubscription[u64],
+    subs_bound: bool,
     prefix: text::Text,
     stage_key: text::Text,
     floating: bool,
@@ -242,21 +297,28 @@ struct Attachments {
 
 impl Attachments {
     fn new(prefix: str, stage_key: str = "", floating: bool = false) -> Attachments {
+        let oid: u64 = _NEXT_ATT_OWNER;
+        _NEXT_ATT_OWNER = _NEXT_ATT_OWNER +% (1 as u64);
         return Attachments {
+            owner_id: oid,
             items: vec::new::[types::Attachment](),
             queued_paths: vec::new::[text::Text](),
-            load_job: _LoadAttachmentsJob {
-                paths: vec::new::[text::Text](),
-                loaded: vec::new::[types::Attachment](),
-            },
-            paste_job: _PasteImageJob {
-                loaded: vec::new::[types::Attachment](),
-            },
+            load_sub: events::SignalSubscription[u64]::none(),
+            paste_sub: events::SignalSubscription[u64]::none(),
+            subs_bound: false,
             prefix: text::from_str(prefix),
             stage_key: text::from_str(stage_key),
             floating: floating,
             drag_depth: 0 as i32,
         };
+    }
+
+    fn _ensure_subs(ref this) {
+        if !this.subs_bound {
+            this.load_sub = _watch_load_job(this.on_load_done);
+            this.paste_sub = _watch_paste_job(this.on_paste_image_done);
+            this.subs_bound = true;
+        }
     }
 
     fn count(this) -> usize { return this.items.count(); }
@@ -288,6 +350,8 @@ impl Attachments {
 
     fn _kick_load_job(ref this) {
         if this.queued_paths.count() == (0 as usize) { return; }
+        this._ensure_subs();
+        _ensure_att_jobs();
         var batch: vec::Vec[text::Text] = vec::new::[text::Text]();
         for p in this.queued_paths.drain() {
             if !this._has_path(p.view()) {
@@ -295,25 +359,28 @@ impl Attachments {
             }
         }
         if batch.count() == (0 as usize) { return; }
-        this.load_job.paths = batch;
-        if !services::run_job(this.load_job, then: this.on_load_done) {
+        _LOAD_JOB.owner_id = this.owner_id;
+        _LOAD_JOB.paths = batch;
+        if !services::run_job(_LOAD_JOB) {
             // Another flight is already active; re-queue these paths so on_load_done picks them up.
-            for p in this.load_job.paths.drain() {
+            for p in _LOAD_JOB.paths.drain() {
                 let _ = this.queued_paths.append(p);
             }
         }
     }
 
-    fn on_load_done(ref this) {
-        var added: bool = false;
-        for att in this.load_job.loaded.drain() {
-            if !this._has_path(att.path.view()) {
-                let _ = this.items.append(att);
-                added = true;
+    fn on_load_done(ref this, ev_owner: u64) {
+        if ev_owner == this.owner_id {
+            var added: bool = false;
+            for att in _LOAD_JOB.loaded.drain() {
+                if !this._has_path(att.path.view()) {
+                    let _ = this.items.append(att);
+                    added = true;
+                }
             }
-        }
-        if added {
-            this.sync();
+            if added {
+                this.sync();
+            }
         }
         if this.queued_paths.count() > (0 as usize) {
             this._kick_load_job();
@@ -329,12 +396,16 @@ impl Attachments {
 
     // Grab an image from the macOS clipboard off the main thread and attach it.
     fn paste_clipboard_image(ref this) {
-        let _ = services::run_job(this.paste_job, then: this.on_paste_image_done);
+        this._ensure_subs();
+        _ensure_att_jobs();
+        _PASTE_JOB.owner_id = this.owner_id;
+        let _ = services::run_job(_PASTE_JOB);
     }
 
-    fn on_paste_image_done(ref this) {
+    fn on_paste_image_done(ref this, ev_owner: u64) {
+        if ev_owner != this.owner_id { return; }
         var added: bool = false;
-        for att in this.paste_job.loaded.drain() {
+        for att in _PASTE_JOB.loaded.drain() {
             if !this._has_path(att.path.view()) {
                 let _ = this.items.append(att);
                 added = true;
@@ -614,6 +685,11 @@ struct _TestRemoveOwner {
     fired: i32,
 }
 
+fn _test_capture_remove(on_remove: fn(*u8, *u8) -> bool, on_remove_ctx: *u8 = 0 as *u8) -> bool {
+    if on_remove_ctx.is_null() { return false; }
+    return on_remove(0 as *u8, on_remove_ctx);
+}
+
 impl _TestRemoveOwner {
     fn on_rm(ref this, _sender: *u8) -> bool {
         this.fired = this.fired + (1 as i32);
@@ -621,13 +697,8 @@ impl _TestRemoveOwner {
         return true;
     }
 
-    fn capture(ref this, on_remove: fn(*u8, *u8) -> bool, on_remove_ctx: *u8 = 0 as *u8) -> bool {
-        if on_remove_ctx.is_null() { return false; }
-        return on_remove(0 as *u8, on_remove_ctx);
-    }
-
     fn run_test(ref this) -> bool {
-        return this.capture(on_remove: this.on_rm);
+        return _test_capture_remove(on_remove: this.on_rm);
     }
 }
 

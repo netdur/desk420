@@ -32,6 +32,7 @@ import "../engine/runtime" as engine;
 import "../engine/updater" as updater;
 import "../store/account" as account;
 import "../store/prefs" as prefs;
+import "./browser_pane" as browser_pane;
 import "./quick_ask" as quick_ask;
 import "./style" as style;
 
@@ -61,9 +62,12 @@ fn _setting_copy(title: str, subtitle: str) -> core::Node {
             font_size: 11.0f64,
             text_color: style::faint(),
             line_break: vocab::LineBreak::WordWrap)
+                .min_width(0.0f64)
         }
         .grow(1.0f64)
             .shrink(1.0f64)
+            .min_width(0.0f64)
+            .min_height(46.0f64)
             .gap(2.0f64)
     };
 }
@@ -95,6 +99,34 @@ fn _kv_row(title: str, value_key: str, initial: str, mono: bool = false) -> core
 struct SettingsScreen {
     acc_sub: events::SignalSubscription[account::AccountChange],
     status_sub: events::SignalSubscription[engine::EngineStateEvent],
+    persist_sub: events::Subscription,
+}
+
+fn _popup_row(
+    title: str,
+    subtitle: str,
+    key: str,
+    take items: vocab::TextList,
+    on_changed: fn(*u8, *u8),
+    on_changed_ctx: *u8 = 0 as *u8,
+) -> core::Node {
+    return @ui {
+        hstack {
+            _setting_copy(title, subtitle)
+            popup("", key: key,
+            font_size: 12.0f64,
+            text_color: style::ink(),
+            title_color: style::ink(),
+            items: items,
+            on_selected_index_changed: on_changed,
+            on_selected_index_changed_ctx: on_changed_ctx)
+                .height(24.0f64)
+                .shrink(0.0f64)
+        }
+        .align(flex::Align::Center)
+            .gap(14.0f64)
+            .padding(14.0f64)
+    };
 }
 
 impl SettingsScreen {
@@ -102,34 +134,7 @@ impl SettingsScreen {
         return SettingsScreen {
             acc_sub: events::SignalSubscription[account::AccountChange]::none(),
             status_sub: events::SignalSubscription[engine::EngineStateEvent]::none(),
-        };
-    }
-
-    fn _popup_row(
-        ref this,
-        title: str,
-        subtitle: str,
-        key: str,
-        take items: vocab::TextList,
-        on_changed: fn(*u8, *u8),
-        on_changed_ctx: *u8 = 0 as *u8,
-    ) -> core::Node {
-        return @ui {
-            hstack {
-                _setting_copy(title, subtitle)
-                popup("", key: key,
-                font_size: 12.0f64,
-                text_color: style::ink(),
-                title_color: style::ink(),
-                items: items,
-                on_selected_index_changed: on_changed,
-                on_selected_index_changed_ctx: on_changed_ctx)
-                    .height(24.0f64)
-                    .shrink(0.0f64)
-            }
-            .align(flex::Align::Center)
-                .gap(14.0f64)
-                .padding(14.0f64)
+            persist_sub: events::Subscription::none(),
         };
     }
 
@@ -173,6 +178,9 @@ impl SettingsScreen {
         if let option::Option::Some(tk) = m_popup::find("settings:thinking") {
             let _tk: m_popup::Popup = tk.set_selected_index(if prefs::expand_thinking() { 1 as i64 } else { 0 as i64 });
         }
+        if let option::Option::Some(bp2) = m_popup::find("settings:browser_persist") {
+            let _bp2: m_popup::Popup = bp2.set_selected_index(if prefs::browser_persist() { 1 as i64 } else { 0 as i64 });
+        }
 
         // Permissions
         if let option::Option::Some(mp) = m_popup::find("settings:mode") {
@@ -188,6 +196,8 @@ impl SettingsScreen {
         let mcp_sum: text::Text = engine::mcp_servers_summary();
         style::set_label("settings:grok_path", cli_path.view());
         style::set_label("settings:grok_version", cli_ver.view());
+        let transport: text::Text = "${uplan.view()} via Grok CLI (ACP)";
+        style::set_label("settings:transport", transport.view());
         style::set_label("settings:mcp_list", mcp_sum.view());
 
         // Notifications & Quick Ask
@@ -220,6 +230,19 @@ impl SettingsScreen {
 
     fn on_status_changed(ref this, _ev: engine::EngineStateEvent) {
         this._sync();
+    }
+
+    fn on_persist_changed_ev(ref this, _name: str) {
+        this._sync();
+    }
+
+    fn on_browser_persist_changed(ref this, _sender: *u8) {
+        guard let option::Option::Some(bp) = m_popup::find("settings:browser_persist") else { return; };
+        browser_pane::set_persistent_mode(bp.selected_index() == (1 as i64));
+    }
+
+    fn on_browser_clear_data(ref this, _sender: *u8) {
+        browser_pane::clear_browser_data(clear_webkit: true);
     }
 
     fn on_mode_changed(ref this, _sender: *u8) {
@@ -348,6 +371,10 @@ impl SettingsScreen: component::Component {
         let _ = browser_items.add(prefs::BrowserPref::Brave.label());
         let _ = browser_items.add(prefs::BrowserPref::Edge.label());
         let _ = browser_items.add(prefs::BrowserPref::Zen.label());
+
+        var browser_persist_items: vocab::TextList = vocab::TextList::new();
+        let _ = browser_persist_items.add("Isolated (clear on close)");
+        let _ = browser_persist_items.add("Keep logins & history");
 
         var editor_items: vocab::TextList = vocab::TextList::new();
         let _ = editor_items.add(prefs::EditorPref::System.label());
@@ -523,7 +550,7 @@ impl SettingsScreen: component::Component {
 
                             _section("PERMISSIONS", "settings:permissions_card", @ui {
                                 column {
-                                    this._popup_row(
+                                    _popup_row(
                                         "Approval mode",
                                         "Applies to the active conversation (Ask, Auto-approve, or Custom read-only allowlist)",
                                         "settings:mode",
@@ -566,7 +593,7 @@ impl SettingsScreen: component::Component {
                                 .align(flex::Align::Stretch)
                             })
 
-                            _section("AGENT ACCESS", "settings:access_card", this._popup_row(
+                            _section("AGENT ACCESS", "settings:access_card", _popup_row(
                                 "External MCP access",
                                 "Control whether external agents can inspect or drive Desk420",
                                 "settings:agent_access",
@@ -667,7 +694,7 @@ impl SettingsScreen: component::Component {
                     // ══════════════ UI TAB ══════════════
                     scroll(key: "settings:pane:ui", axis: vocab::ScrollAxis::Vertical) {
                         column {
-                            _section("APPEARANCE", "settings:appearance_card", this._popup_row(
+                            _section("APPEARANCE", "settings:appearance_card", _popup_row(
                                 "Theme",
                                 "Follow the system, or always use light or dark",
                                 "settings:appearance",
@@ -677,7 +704,7 @@ impl SettingsScreen: component::Component {
 
                             _section("BROWSER & EDITOR", "settings:browser_card", @ui {
                                 column {
-                                    this._popup_row(
+                                    _popup_row(
                                         "Default browser",
                                         "Browser used for Grok sign-in and external links",
                                         "settings:browser",
@@ -685,7 +712,36 @@ impl SettingsScreen: component::Component {
                                         this.on_browser_changed,
                                     )
                                     style::rule()
-                                    this._popup_row(
+                                    _popup_row(
+                                        "Built-in browser logins & history",
+                                        "Keep cookies, logins, and visited history across tabs and restarts (shared with Grok-driven tabs)",
+                                        "settings:browser_persist",
+                                        browser_persist_items,
+                                        this.on_browser_persist_changed,
+                                    )
+                                    style::rule()
+                                    hstack {
+                                        _setting_copy(
+                                            "Saved browser data",
+                                            "Clear saved cookies, site storage, and built-in browsing history",
+                                        )
+                                        text_button("Clear data", key: "settings:browser_clear_data",
+                                        font_size: 12.0f64,
+                                        font_weight: vocab::FontWeight::Medium,
+                                        text_color: style::danger(),
+                                        bordered: false,
+                                        corner_radius: vocab::Corners::all(6.0f64),
+                                        on_click: this.on_browser_clear_data)
+                                            .padding_edge(flex::Edge::Horizontal, 10.0f64)
+                                            .padding_edge(flex::Edge::Vertical, 4.0f64)
+                                            .set_background_color(style::danger_wash())
+                                            .shrink(0.0f64)
+                                    }
+                                    .align(flex::Align::Center)
+                                        .gap(14.0f64)
+                                        .padding(14.0f64)
+                                    style::rule()
+                                    _popup_row(
                                         "Preferred editor",
                                         "Application launched by Open in Editor buttons",
                                         "settings:editor",
@@ -698,7 +754,7 @@ impl SettingsScreen: component::Component {
 
                             _section("COMPOSER & TRANSCRIPT", "settings:composer_card", @ui {
                                 column {
-                                    this._popup_row(
+                                    _popup_row(
                                         "Send message with",
                                         "Use Shift+Return (or Return in ⌘Return mode) for a new line",
                                         "settings:send_key",
@@ -706,7 +762,7 @@ impl SettingsScreen: component::Component {
                                         this.on_send_key_changed,
                                     )
                                     style::rule()
-                                    this._popup_row(
+                                    _popup_row(
                                         "Thinking notes",
                                         "Show Grok's reasoning snippets inline in the transcript",
                                         "settings:thinking",
@@ -803,6 +859,7 @@ impl SettingsScreen: component::Lifecycle {
         if why != component::Attach::Mount { return; }
         this.acc_sub = account::watch(this.on_account_changed);
         this.status_sub = engine::watch_status(this.on_status_changed);
+        this.persist_sub = events::on(browser_pane::EV_BROWSER_PERSIST_CHANGED, this.on_persist_changed_ev);
         this._sync();
         engine::refresh_account();
     }

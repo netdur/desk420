@@ -88,6 +88,7 @@ impl TerminalPane {
                     .padding_edge(flex::Edge::Horizontal, 9.0f64)
                     .padding_edge(flex::Edge::Vertical, 4.0f64)
                     .set_background_color(style::chip())
+                    .shrink(0.0f64)
 
                 text_button("Agent log", key: "term:mode_log",
                 font_size: 11.5f64,
@@ -98,6 +99,7 @@ impl TerminalPane {
                 on_click: this.on_mode_log)
                     .padding_edge(flex::Edge::Horizontal, 9.0f64)
                     .padding_edge(flex::Edge::Vertical, 4.0f64)
+                    .shrink(0.0f64)
 
                 label("", key: "term:cwd_badge",
                 font_size: 11.0f64,
@@ -105,6 +107,7 @@ impl TerminalPane {
                 line_break: vocab::LineBreak::TailTruncation,
                 max_lines: 1 as i64)
                     .shrink(1.0f64)
+                    .min_width(0.0f64)
                     .padding_edge(flex::Edge::Left, 4.0f64)
 
                 spacer().grow(1.0f64)
@@ -119,6 +122,7 @@ impl TerminalPane {
                     on_click: this.on_interrupt)
                         .padding_edge(flex::Edge::Horizontal, 6.0f64)
                         .padding_edge(flex::Edge::Vertical, 3.0f64)
+                        .shrink(0.0f64)
                     text_button("Clear", key: "term:clear",
                     font_size: 11.0f64,
                     font_weight: vocab::FontWeight::Medium,
@@ -128,6 +132,7 @@ impl TerminalPane {
                     on_click: this.on_clear)
                         .padding_edge(flex::Edge::Horizontal, 6.0f64)
                         .padding_edge(flex::Edge::Vertical, 3.0f64)
+                        .shrink(0.0f64)
                     style::circle_icon(icons::folder, "term:sync_cwd",
                     title: "cd to project folder",
                     size: 22.0f64, icon_size: 13.5f64,
@@ -141,6 +146,7 @@ impl TerminalPane {
                 }
                 .align(flex::Align::Center)
                     .gap(4.0f64)
+                    .shrink(0.0f64)
             }
             .align(flex::Align::Center)
                 .gap(4.0f64)

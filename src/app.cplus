@@ -481,6 +481,7 @@ impl DesktopShell {
         m.add_command("", qa_lbl.view(), on_click: this.on_tray_quick_ask);
         m.add_command("", "New Chat", on_click: this.on_tray_new_chat);
 
+        var tray_labels: vec::Vec[text::Text] = vec::new::[text::Text]();
         if this.tray_sessions.count() > (0 as usize) {
             m.add_separator("");
             var si: usize = 0 as usize;
@@ -500,19 +501,26 @@ impl DesktopShell {
                     } else {
                         short_t
                     };
-                    if si == (0 as usize) {
-                        m.add_command("", item_t.view(), on_click: this.on_tray_session_0);
-                    } else if si == (1 as usize) {
-                        m.add_command("", item_t.view(), on_click: this.on_tray_session_1);
-                    } else if si == (2 as usize) {
-                        m.add_command("", item_t.view(), on_click: this.on_tray_session_2);
-                    } else if si == (3 as usize) {
-                        m.add_command("", item_t.view(), on_click: this.on_tray_session_3);
-                    } else if si == (4 as usize) {
-                        m.add_command("", item_t.view(), on_click: this.on_tray_session_4);
-                    }
+                    let _ = tray_labels.append(item_t);
                 }
                 si = si +% (1 as usize);
+            }
+            var li: usize = 0 as usize;
+            while li < tray_labels.count() {
+                if let option::Option::Some(lp) = tray_labels.at_ptr(li) {
+                    if li == (0 as usize) {
+                        m.add_command("", (*lp).view(), on_click: this.on_tray_session_0);
+                    } else if li == (1 as usize) {
+                        m.add_command("", (*lp).view(), on_click: this.on_tray_session_1);
+                    } else if li == (2 as usize) {
+                        m.add_command("", (*lp).view(), on_click: this.on_tray_session_2);
+                    } else if li == (3 as usize) {
+                        m.add_command("", (*lp).view(), on_click: this.on_tray_session_3);
+                    } else if li == (4 as usize) {
+                        m.add_command("", (*lp).view(), on_click: this.on_tray_session_4);
+                    }
+                }
+                li = li +% (1 as usize);
             }
         }
 

@@ -178,22 +178,19 @@ impl Block {
 
     fn clone_permission_block(this) -> option::Option[PermissionBlock] {
         return match this {
-            Block::Permission(pb) => {
-                let res_opt: option::Option[text::Text] = match pb.resolved_option {
+            Block::Permission(pb) => option::Option[PermissionBlock]::Some(PermissionBlock {
+                rpc_id: pb.rpc_id.clone(),
+                tool_call_id: pb.tool_call_id.clone(),
+                title: pb.title.clone(),
+                kind: pb.kind.clone(),
+                command: pb.command.clone(),
+                description: pb.description.clone(),
+                options: _clone_perm_options(pb.options),
+                resolved_option: match pb.resolved_option {
                     option::Option::Some(t) => option::Option[text::Text]::Some(t.clone()),
                     option::Option::None => option::Option[text::Text]::None,
-                };
-                option::Option[PermissionBlock]::Some(PermissionBlock {
-                    rpc_id: pb.rpc_id.clone(),
-                    tool_call_id: pb.tool_call_id.clone(),
-                    title: pb.title.clone(),
-                    kind: pb.kind.clone(),
-                    command: pb.command.clone(),
-                    description: pb.description.clone(),
-                    options: _clone_perm_options(pb.options),
-                    resolved_option: res_opt,
-                })
-            }
+                },
+            }),
             _ => option::Option[PermissionBlock]::None,
         };
     }
@@ -291,10 +288,10 @@ struct SessionState {
 }
 
 impl SessionState {
-    fn new(session_id: str, cwd: str) -> SessionState {
+    fn new(take session_id: text::Text, take cwd: text::Text) -> SessionState {
         return SessionState {
-            session_id: text::from_str(session_id),
-            cwd: text::from_str(cwd),
+            session_id: session_id,
+            cwd: cwd,
             title: text::from_str(""),
             turn_state: TurnState::Idle,
             load_state: SessionLoadState::Unloaded,
@@ -593,7 +590,7 @@ impl ConversationStore {
             return idx;
         }
         let idx: usize = this.sessions.count();
-        let _ = this.sessions.append(SessionState::new(session_id, cwd));
+        let _ = this.sessions.append(SessionState::new(text::from_str(session_id), text::from_str(cwd)));
         this._emit(StoreChange {
             kind: ChangeKind::SessionAdded,
             session_index: idx,

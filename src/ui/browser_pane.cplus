@@ -20,16 +20,27 @@ import "facet/web" as m_web;
 import "facet/web_driver" as web_driver;
 import "flex_layout/flex_layout" as flex;
 import "json/json" as json;
+import "objc/runtime" as rt;
+import "stdlib/fs" as fs;
 import "stdlib/option" as option;
+import "stdlib/path" as path;
 import "stdlib/result" as result;
+import "stdlib/string_set" as string_set;
 import "stdlib/text" as text;
+import "stdlib/time" as time;
 import "stdlib/vec" as vec;
+import "webkit/webkit" as wk;
 
 import "../store/prefs" as prefs;
 import "./panels" as panels;
 import "./style" as style;
 
 const CONSOLE_CAPTURE_JS: str = "(function(){if(window.__d420_hooked)return;window.__d420_hooked=true;window.__d420_logs=[];window.__d420_net=[];function push(lvl,args){try{var s=Array.prototype.map.call(args,function(a){if(typeof a==='string')return a;try{return JSON.stringify(a);}catch(e){return String(a);}}).join(' ');window.__d420_logs.push('['+lvl+'] '+s);if(window.__d420_logs.length>200)window.__d420_logs.shift();}catch(e){}}function pushNet(entry){try{window.__d420_net.push(entry);if(window.__d420_net.length>100)window.__d420_net.shift();}catch(e){}}['log','warn','error','info'].forEach(function(m){var orig=console[m];console[m]=function(){push(m,arguments);if(orig)orig.apply(console,arguments);};});window.addEventListener('error',function(e){push('uncaught',[e.message||String(e)]);});window.addEventListener('unhandledrejection',function(e){push('rejection',[e.reason?String(e.reason):'unhandled rejection']);});var origFetch=window.fetch;if(origFetch){window.fetch=function(){var u=arguments[0]&&arguments[0].url?arguments[0].url:String(arguments[0]||'');var m=(arguments[1]&&arguments[1].method)||'GET';var t0=Date.now();return origFetch.apply(this,arguments).then(function(r){var dt=Date.now()-t0;if(!r.ok){push('network',['HTTP '+r.status+' '+u]);pushNet({kind:'fetch',method:m,url:u,status:r.status,ms:dt,failed:true});}else if(dt>=500){pushNet({kind:'fetch',method:m,url:u,status:r.status,ms:dt,slow:true});}return r;},function(err){var dt=Date.now()-t0;push('network',['FAILED '+u+': '+String(err)]);pushNet({kind:'fetch',method:m,url:u,status:0,ms:dt,failed:true,error:String(err)});throw err;});};}if(window.XMLHttpRequest){var xo=XMLHttpRequest.prototype.open;var xs=XMLHttpRequest.prototype.send;XMLHttpRequest.prototype.open=function(m,u){this.__d420_m=m;this.__d420_u=String(u||'');return xo.apply(this,arguments);};XMLHttpRequest.prototype.send=function(){var self=this;var t0=Date.now();self.addEventListener('loadend',function(){var dt=Date.now()-t0;if(self.status===0||self.status>=400){pushNet({kind:'xhr',method:self.__d420_m||'GET',url:self.__d420_u||'',status:self.status,ms:dt,failed:true});}else if(dt>=500){pushNet({kind:'xhr',method:self.__d420_m||'GET',url:self.__d420_u||'',status:self.status,ms:dt,slow:true});}});return xs.apply(this,arguments);};}})();";
+
+// Isolated Shadow-DOM visual HUD mounted on `document.documentElement` (outside
+// `document.body`) so page CSS never interferes, clicks pass through, and
+// `document.body.innerText` / `browser_snapshot` never see HUD text.
+const AGENT_HUD_JS: str = "(function(){if(window.__d420_hud)return;var host,sr,frame,scan,box,tag,cur,rip,flash,pill,actEl,detEl,tFade,tBox,cx=80,cy=80;function ensure(){if(host&&host.isConnected)return true;var root=document.documentElement||document.body;if(!root)return false;host=document.createElement('div');host.id='__d420_hud_host';host.style.cssText='position:fixed;inset:0;pointer-events:none;z-index:2147483647;margin:0;padding:0;border:0;';sr=host.attachShadow({mode:'open'});var st=document.createElement('style');st.textContent=':host{all:initial;position:fixed;inset:0;pointer-events:none;z-index:2147483647;font-family:-apple-system,BlinkMacSystemFont,system-ui,sans-serif;}#f{position:fixed;inset:0;pointer-events:none;box-shadow:inset 0 0 0 2.5px rgba(201,242,87,.88),inset 0 0 26px rgba(201,242,87,.16);opacity:0;transition:opacity 200ms ease;}#f.on{opacity:1;}#sc{position:fixed;left:0;right:0;top:0;height:3px;background:linear-gradient(90deg,transparent,rgba(201,242,87,.95),transparent);box-shadow:0 0 18px 4px rgba(201,242,87,.45);opacity:0;transform:translateY(-6px);}#sc.go{animation:d420sc 580ms cubic-bezier(.4,0,.2,1);}@keyframes d420sc{0%{opacity:0;transform:translateY(0);}15%{opacity:1;}85%{opacity:1;}100%{opacity:0;transform:translateY(100vh);}}#bx{position:fixed;border:2px solid #c9f257;border-radius:6px;box-shadow:0 0 0 4px rgba(201,242,87,.28),0 4px 16px rgba(0,0,0,.28);opacity:0;transition:opacity 180ms ease,left 180ms ease,top 180ms ease,width 180ms ease,height 180ms ease;box-sizing:border-box;}#bx.on{opacity:1;}#bx.tp{animation:d420tp 700ms ease-in-out 2;}@keyframes d420tp{0%,100%{box-shadow:0 0 0 4px rgba(201,242,87,.28);}50%{box-shadow:0 0 0 7px rgba(201,242,87,.52);}}#tg{position:absolute;top:-21px;left:-2px;background:#c9f257;color:#111315;font-size:10px;font-weight:700;letter-spacing:.05em;padding:2px 6px;border-radius:4px;white-space:nowrap;line-height:13px;box-shadow:0 2px 6px rgba(0,0,0,.3);}#cu{position:fixed;top:0;left:0;opacity:0;transition:transform 260ms cubic-bezier(.22,1,.36,1),opacity 180ms ease;display:flex;align-items:flex-start;gap:4px;filter:drop-shadow(0 2px 6px rgba(0,0,0,.45));}#cu.on{opacity:1;}#cb{background:#111315;color:#c9f257;border:1px solid rgba(201,242,87,.7);font-size:10px;font-weight:700;padding:1px 6px;border-radius:999px;margin-top:12px;line-height:14px;}#rp{position:fixed;width:28px;height:28px;margin:-14px 0 0 -14px;border:2.5px solid #c9f257;border-radius:50%;opacity:0;transform:scale(.2);}#rp.go{animation:d420rp 540ms cubic-bezier(.16,1,.3,1);}@keyframes d420rp{0%{opacity:.95;transform:scale(.25);}100%{opacity:0;transform:scale(2.35);}}#fl{position:fixed;inset:0;background:rgba(201,242,87,.16);opacity:0;}#fl.go{animation:d420fl 320ms ease-out;}@keyframes d420fl{0%{opacity:1;}100%{opacity:0;}}#pl{position:fixed;bottom:14px;left:50%;transform:translateX(-50%) translateY(8px);background:rgba(17,19,21,.92);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);border:1px solid rgba(201,242,87,.48);border-radius:999px;padding:7px 14px;display:flex;align-items:center;gap:8px;max-width:calc(100vw - 28px);box-shadow:0 8px 24px rgba(0,0,0,.38);opacity:0;transition:opacity 180ms ease,transform 200ms cubic-bezier(.22,1,.36,1);}#pl.on{opacity:1;transform:translateX(-50%) translateY(0);}#dt{width:7px;height:7px;border-radius:50%;background:#c9f257;flex:0 0 auto;animation:d420dt 1.2s ease-in-out infinite;}@keyframes d420dt{0%,100%{opacity:1;transform:scale(1);}50%{opacity:.45;transform:scale(.78);}}#wh{color:#c9f257;font-size:12px;font-weight:700;flex:0 0 auto;}#ac{color:#f3f4f6;font-size:12px;font-weight:500;white-space:nowrap;flex:0 0 auto;}#de{color:#9ca3af;font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:220px;}';sr.appendChild(st);frame=document.createElement('div');frame.id='f';scan=document.createElement('div');scan.id='sc';box=document.createElement('div');box.id='bx';tag=document.createElement('div');tag.id='tg';box.appendChild(tag);cur=document.createElement('div');cur.id='cu';cur.innerHTML='<svg width=\"18\" height=\"18\" viewBox=\"0 0 18 18\" fill=\"none\"><path d=\"M2 1.5L15.5 8.5L9.5 10.2L7.2 16L2 1.5Z\" fill=\"#c9f257\" stroke=\"#111315\" stroke-width=\"1.4\" stroke-linejoin=\"round\"/></svg><span id=\"cb\">Grok</span>';rip=document.createElement('div');rip.id='rp';flash=document.createElement('div');flash.id='fl';pill=document.createElement('div');pill.id='pl';pill.innerHTML='<span id=\"dt\"></span><span id=\"wh\">Grok</span><span id=\"ac\"></span><span id=\"de\"></span>';sr.appendChild(frame);sr.appendChild(scan);sr.appendChild(box);sr.appendChild(rip);sr.appendChild(cur);sr.appendChild(flash);sr.appendChild(pill);actEl=sr.getElementById('ac');detEl=sr.getElementById('de');root.appendChild(host);return true;}function show(act,det,ttl){if(!ensure())return;host.style.display='';actEl.textContent=act||'Working…';detEl.textContent=det||'';detEl.style.display=det?'':'none';frame.classList.add('on');pill.classList.add('on');clearTimeout(tFade);tFade=setTimeout(function(){frame.classList.remove('on');pill.classList.remove('on');cur.classList.remove('on');},ttl||3200);}function target(el,badge,act,det,kind){if(!ensure())return;host.style.display='';show(act,det,3500);if(!el||!el.getBoundingClientRect)return;var r=el.getBoundingClientRect();if(r.width<=0&&r.height<=0)return;var pad=3;box.style.left=Math.max(0,r.left-pad)+'px';box.style.top=Math.max(0,r.top-pad)+'px';box.style.width=(r.width+pad*2)+'px';box.style.height=(r.height+pad*2)+'px';tag.textContent=badge||'ACTION';box.classList.remove('tp');box.classList.add('on');if(kind==='type'){void box.offsetWidth;box.classList.add('tp');}var tx=Math.max(6,Math.min(window.innerWidth-24,r.left+r.width/2));var ty=Math.max(6,Math.min(window.innerHeight-24,r.top+r.height/2));cur.style.transform='translate('+cx+'px,'+cy+'px)';cur.classList.add('on');requestAnimationFrame(function(){cx=tx;cy=ty;cur.style.transform='translate('+tx+'px,'+ty+'px)';});if(kind==='click'){rip.style.left=tx+'px';rip.style.top=ty+'px';rip.classList.remove('go');void rip.offsetWidth;rip.classList.add('go');}clearTimeout(tBox);tBox=setTimeout(function(){box.classList.remove('on');box.classList.remove('tp');},1800);}function doScan(act,det){if(!ensure())return;show(act,det,2600);scan.classList.remove('go');void scan.offsetWidth;scan.classList.add('go');}function hideNow(){if(host)host.style.display='none';}function flashShot(){if(!ensure())return;host.style.display='';flash.classList.remove('go');void flash.offsetWidth;flash.classList.add('go');show('Captured screenshot','',2000);}function clearAll(){clearTimeout(tFade);clearTimeout(tBox);if(!host)return;frame.classList.remove('on');pill.classList.remove('on');box.classList.remove('on');cur.classList.remove('on');}window.__d420_hud={show:show,target:target,scan:doScan,hideNow:hideNow,flashShot:flashShot,clear:clearAll};})();";
 
 fn _is_localhost_input(s: str) -> bool {
     return s == "localhost"
@@ -58,6 +69,15 @@ fn normalize_url(raw: str) -> text::Text {
 }
 
 const EV_SHOW_BROWSER_TAB: str = "desk420.chat.show_browser_tab";
+const EV_BROWSER_PERSIST_CHANGED: str = "desk420.browser.persist_changed";
+const MAX_HISTORY_ENTRIES: usize = 100 as usize;
+const MAX_HISTORY_SLOTS: usize = 10 as usize;
+
+struct HistoryEntry {
+    url: text::Text,
+    title: text::Text,
+    visited_at: i64,
+}
 
 struct BrowserTab {
     id: u64,
@@ -69,6 +89,7 @@ struct BrowserTab {
     // Empty for user-created tabs; non-empty when owned by an agent conversation.
     owner_session: text::Text,
     agent_driving: bool,
+    agent_activity: text::Text,
     taken_over: bool,
 }
 
@@ -110,6 +131,10 @@ struct _BrowserState {
     active_tab: usize,
     foreground_session: text::Text,
     session_focus: vec::Vec[_SessionTabFocus],
+    history: vec::Vec[HistoryEntry],
+    history_loaded: bool,
+    history_open: bool,
+    history_path_override: text::Text,
 }
 
 static _STATE_LIVE: bool = false;
@@ -125,6 +150,7 @@ fn _make_tab(id: u64, url: str = "", owner_session: str = "") -> BrowserTab {
         hook_installed: false,
         owner_session: text::from_str(owner_session),
         agent_driving: owner_session != "",
+        agent_activity: text::from_str(""),
         taken_over: false,
     };
 }
@@ -140,9 +166,181 @@ fn _ensure_state() {
             active_tab: 0 as usize,
             foreground_session: text::from_str(""),
             session_focus: vec::new::[_SessionTabFocus](),
+            history: vec::new::[HistoryEntry](),
+            history_loaded: false,
+            history_open: false,
+            history_path_override: text::from_str(""),
         };
         _STATE_LIVE = true;
     }
+}
+
+fn _history_file_path() -> text::Text {
+    if !_STATE.history_path_override.is_empty() {
+        return _STATE.history_path_override.clone();
+    }
+    return prefs::browser_history_path();
+}
+
+fn _parse_history_json(raw: str) -> vec::Vec[HistoryEntry] {
+    var out: vec::Vec[HistoryEntry] = vec::new::[HistoryEntry]();
+    if raw.trim().is_empty() { return out; }
+    guard let result::Result::Ok(root) = json::Value::parse(source: raw) else { return out; };
+    match root {
+        json::Value::Array(arr) => {
+            var i: usize = 0 as usize;
+            while i < arr.count() && out.count() < MAX_HISTORY_ENTRIES {
+                if let option::Option::Some(ip) = arr.at_ptr(i) {
+                    let u: text::Text = (*ip).field_str("url", "");
+                    let t: text::Text = (*ip).field_str("title", "");
+                    let ts: i64 = ((*ip).field_number("visited_at", 0.0f64) as i64);
+                    if !u.is_empty() {
+                        let _ = out.append(HistoryEntry {
+                            url: u,
+                            title: t,
+                            visited_at: ts,
+                        });
+                    }
+                }
+                i = i +% (1 as usize);
+            }
+        }
+        _ => {}
+    }
+    return out;
+}
+
+fn _render_history_json(entries: vec::Vec[HistoryEntry]) -> text::Text {
+    var arr: vec::Vec[json::Value] = vec::new::[json::Value]();
+    var i: usize = 0 as usize;
+    while i < entries.count() {
+        if let option::Option::Some(ep) = entries.at_ptr(i) {
+            var m: vec::Vec[json::Member] = vec::new::[json::Member]();
+            let _ = m.append(json::Member::new("url", json::Value::text((*ep).url.view())));
+            let _ = m.append(json::Member::new("title", json::Value::text((*ep).title.view())));
+            let _ = m.append(json::Member::new("visited_at", json::Value::number((*ep).visited_at as f64)));
+            let _ = arr.append(json::Value::object(m));
+        }
+        i = i +% (1 as usize);
+    }
+    return json::Value::array(arr).to_text();
+}
+
+fn _ensure_history_loaded() {
+    _ensure_state();
+    if _STATE.history_loaded { return; }
+    _STATE.history_loaded = true;
+    let p: text::Text = _history_file_path();
+    if let result::Result::Ok(raw) = fs::read_to_string(p.view()) {
+        _STATE.history = _parse_history_json(raw.view());
+    }
+}
+
+fn _save_history() {
+    let p: text::Text = _history_file_path();
+    let dir: str = path::parent(p.view());
+    if dir != "" { let _ = fs::create_dir_all(dir); }
+    let body: text::Text = _render_history_json(_STATE.history);
+    let _ = fs::write_string(p.view(), body.view());
+}
+
+fn _record_history_visit(raw_url: str, raw_title: str, force: bool = false) {
+    _ensure_state();
+    if !force && !prefs::browser_persist() { return; }
+    let u: str = raw_url.trim();
+    if u.is_empty() || u == "about:blank" || u.has_prefix("javascript:") || u.has_prefix("data:") {
+        return;
+    }
+    _ensure_history_loaded();
+    let ttl: text::Text = if raw_title.trim().is_empty() {
+        _tab_label_for("", u)
+    } else {
+        text::from_str(raw_title.trim())
+    };
+    var next: vec::Vec[HistoryEntry] = vec::new::[HistoryEntry]();
+    let _ = next.append(HistoryEntry {
+        url: text::from_str(u),
+        title: ttl,
+        visited_at: time::now(),
+    });
+    var i: usize = 0 as usize;
+    while i < _STATE.history.count() && next.count() < MAX_HISTORY_ENTRIES {
+        if let option::Option::Some(ep) = _STATE.history.at_ptr(i) {
+            if !(*ep).url.equals(u) {
+                let _ = next.append(HistoryEntry {
+                    url: (*ep).url.clone(),
+                    title: (*ep).title.clone(),
+                    visited_at: (*ep).visited_at,
+                });
+            }
+        }
+        i = i +% (1 as usize);
+    }
+    _STATE.history = next;
+    _save_history();
+}
+
+fn _clear_webkit_done(_ctx: *u8) {}
+fn _eval_noop(_ok: bool, _res: str, _ctx: *u8) {}
+
+fn _clear_persistent_webkit_data() {
+    let ds: wk::WebsiteDataStore = wk::WebsiteDataStore::default_data_store();
+    let types: string_set::StringSet = wk::WebsiteDataStore::all_website_data_types();
+    let distant_past: *u8 = {
+        rt::msg_id(rt::get_class(#str_ptr("NSDate\0")), rt::sel(#str_ptr("distantPast\0")))
+    };
+    if distant_past.is_not_null() {
+        ds.remove_data_of_types_modified_since(types, distant_past, _clear_webkit_done, 0 as *u8);
+    }
+}
+
+fn clear_browser_data(clear_webkit: bool = true) {
+    _ensure_state();
+    _STATE.history.remove_all();
+    _STATE.history_loaded = true;
+    let p: text::Text = _history_file_path();
+    let _ = fs::remove_file(p.view());
+    if clear_webkit && web_driver::is_installed() {
+        _clear_persistent_webkit_data();
+    }
+    _sync_view();
+}
+
+fn _recreate_active_tab_webview() {
+    _ensure_state();
+    if !_STATE.mounted { return; }
+    guard let option::Option::Some(tp) = _STATE.tabs.at_ptr(_STATE.active_tab) else { return; };
+    let old_id: u64 = (*tp).id;
+    let cur_url: text::Text = (*tp).url.clone();
+    let had_page: bool = (*tp).has_page;
+    let old_wk: text::Text = _web_key(old_id);
+    let _gone: bool = mount::remove(old_wk.view());
+    let new_id: u64 = _alloc_tab_id();
+    let old_owner: text::Text = (*tp).owner_session.clone();
+    (*tp).id = new_id;
+    (*tp).hook_installed = false;
+    if !old_owner.is_empty() {
+        _set_session_focus(old_owner.view(), new_id);
+    }
+    _mount_web_for_tab(new_id);
+    _ensure_hook_for(_STATE.active_tab);
+    if had_page && !cur_url.is_empty() {
+        let new_wk: text::Text = _web_key(new_id);
+        if let option::Option::Some(w) = m_web::find(new_wk.view()) {
+            let _w: m_web::Web = w.set_source(cur_url.view());
+        }
+    }
+}
+
+fn set_persistent_mode(enabled: bool) {
+    _ensure_state();
+    prefs::set_browser_persist(enabled);
+    if enabled {
+        _ensure_history_loaded();
+    }
+    _recreate_active_tab_webview();
+    _sync_view();
+    events::emit(EV_BROWSER_PERSIST_CHANGED);
 }
 
 fn _alloc_tab_id() -> u64 {
@@ -294,8 +492,11 @@ fn _on_web_navigated(sender: *u8, _ctx: *u8) {
             (*tp).has_page = true;
         }
         if !cur_title.is_empty() {
-            (*tp).title = cur_title;
+            (*tp).title = cur_title.clone();
         }
+    }
+    if !cur_url.is_empty() {
+        _record_history_visit(cur_url.view(), cur_title.view());
     }
     if idx == _STATE.active_tab {
         if !cur_url.is_empty() {
@@ -315,9 +516,10 @@ fn _mount_web_for_tab(tab_id: u64) {
     if let option::Option::Some(_) = m_web::find(wk.view()) { return; }
     let stage: *core::Node = mount::node("web:stage");
     if stage.is_null() { return; }
-    // Give EVERY tab's WKWebView its own fresh non-persistent WKWebsiteDataStore
-    // so tabs never share cookies, logins, or storage with Safari or each other.
-    web_driver::set_next_non_persistent(true);
+    // By default every tab gets a fresh non-persistent WKWebsiteDataStore
+    // (no saved cookies/logins). When the user opts in to persistent sessions,
+    // tabs share Desk420's persistent defaultDataStore so logins stay signed in.
+    web_driver::set_next_non_persistent(!prefs::browser_persist());
     var wnode: core::Node = m_web::web(
         "",
         key: wk.view(),
@@ -339,6 +541,7 @@ fn _ensure_hook_for(idx: usize) {
         let wn: *core::Node = w.node();
         if wn.is_not_null() && core::native(wn).is_not_null() {
             web_driver::add_user_script(wn, CONSOLE_CAPTURE_JS);
+            web_driver::add_user_script(wn, AGENT_HUD_JS);
             if let option::Option::Some(tp2) = _STATE.tabs.at_ptr(idx) {
                 (*tp2).hook_installed = true;
             }
@@ -369,11 +572,13 @@ fn _sync_view() {
     var active_has_page: bool = false;
     var active_driving: bool = false;
     var active_taken_over: bool = false;
+    var active_activity: text::Text = text::from_str("");
     var active_id: u64 = 0 as u64;
     if let option::Option::Some(tp) = _STATE.tabs.at_ptr(_STATE.active_tab) {
         active_has_page = (*tp).has_page;
         active_driving = (*tp).agent_driving;
         active_taken_over = (*tp).taken_over;
+        active_activity = (*tp).agent_activity.clone();
         active_id = (*tp).id;
     }
 
@@ -407,7 +612,12 @@ fn _sync_view() {
             core::set_background_color(dn, style::muted());
         }
     } else if active_driving {
-        style::set_label("web:agent_label", "Grok is driving this tab");
+        let lbl: text::Text = if active_activity.is_empty() {
+            text::from_str("Grok is driving this tab")
+        } else {
+            "Grok · ${active_activity.view()}"
+        };
+        style::set_label("web:agent_label", lbl.view());
         if let option::Option::Some(btn) = m_text_button::find("web:takeover") {
             let _b: m_text_button::TextButton = btn.set_title("Take over");
         }
@@ -416,6 +626,58 @@ fn _sync_view() {
         }
         if let option::Option::Some(dn) = mount::find("web:agent_dot") {
             core::set_background_color(dn, style::lime());
+        }
+    }
+
+    // Persistent logins & history indicator + collapsible history drawer
+    let persist_on: bool = prefs::browser_persist();
+    if let option::Option::Some(sym) = m_symbol::find("web:persist_btn:sym") {
+        let _s: m_symbol::Symbol = sym.set_color(if persist_on { style::lime_text() } else { style::muted() });
+    }
+    if let option::Option::Some(pb) = mount::find("web:persist_btn") {
+        let tip: str = if persist_on {
+            "Persistent logins & history: ON (click to isolate)"
+        } else {
+            "Isolated browser session (click to keep logins & history)"
+        };
+        core::set_tooltip(pb, tip);
+        core::set_accessibility_label(pb, tip);
+        core::set_background_color(pb, if persist_on { style::lime_wash() } else { vocab::Color::clear() });
+    }
+    if let option::Option::Some(sym) = m_symbol::find("web:history_btn:sym") {
+        let _s: m_symbol::Symbol = sym.set_color(if _STATE.history_open { style::lime_text() } else { style::muted() });
+    }
+    if let option::Option::Some(hb) = mount::find("web:history_btn") {
+        core::set_background_color(hb, if _STATE.history_open { style::chip() } else { vocab::Color::clear() });
+    }
+    style::show("web:history_panel", _STATE.history_open);
+    if _STATE.history_open {
+        if persist_on {
+            _ensure_history_loaded();
+        }
+        let has_hist: bool = persist_on && _STATE.history.count() > (0 as usize);
+        style::show("web:history_off_row", !persist_on);
+        style::show("web:history_empty", persist_on && !has_hist);
+        style::show("web:history_clear", persist_on);
+        var hi: usize = 0 as usize;
+        while hi < MAX_HISTORY_SLOTS {
+            let rk: text::Text = "web:hist:${hi}";
+            let tk: text::Text = "web:hist_title:${hi}";
+            let uk: text::Text = "web:hist_url:${hi}";
+            let vis: bool = persist_on && hi < _STATE.history.count();
+            style::show(rk.view(), vis);
+            if vis {
+                if let option::Option::Some(ep) = _STATE.history.at_ptr(hi) {
+                    let tlbl: text::Text = _tab_label_for((*ep).title.view(), (*ep).url.view());
+                    style::set_label(tk.view(), tlbl.view());
+                    style::set_label(uk.view(), (*ep).url.view());
+                    if let option::Option::Some(rn) = mount::find(rk.view()) {
+                        core::set_tooltip(rn, (*ep).url.view());
+                        core::set_accessibility_label(rn, tlbl.view());
+                    }
+                }
+            }
+            hi = hi +% (1 as usize);
         }
     }
 
@@ -443,13 +705,16 @@ fn _sync_view() {
         let exists: bool = ti < _STATE.tabs.count();
         style::show(tk.view(), exists);
         if exists {
+            var tab_lbl: text::Text = text::from_str("New Tab");
             if let option::Option::Some(tp) = _STATE.tabs.at_ptr(ti) {
-                let lbl: text::Text = _tab_label_for((*tp).title.view(), (*tp).url.view());
-                style::set_label(lk.view(), lbl.view());
+                tab_lbl = _tab_label_for((*tp).title.view(), (*tp).url.view());
+                style::set_label(lk.view(), tab_lbl.view());
             }
             let is_cur: bool = ti == _STATE.active_tab;
             if let option::Option::Some(tn) = mount::find(tk.view()) {
                 core::set_background_color(tn, if is_cur { style::chip() } else { vocab::Color::clear() });
+                core::set_accessibility_label(tn, tab_lbl.view());
+                core::set_tooltip(tn, tab_lbl.view());
             }
             style::show(ck.view(), _STATE.tabs.count() > (1 as usize));
         }
@@ -613,12 +878,53 @@ fn _session_tabs_json(sid: str) -> text::Text {
     return json::Value::array(items).to_text();
 }
 
-struct BrowserPane {}
+struct BrowserPane {
+    persist_sub: events::Subscription,
+}
 
 impl BrowserPane {
     fn new() -> BrowserPane {
         _ensure_state();
-        return BrowserPane {};
+        return BrowserPane {
+            persist_sub: events::Subscription::none(),
+        };
+    }
+
+    fn _build_history_slot(ref this, idx: usize) -> core::Node {
+        let rk: text::Text = "web:hist:${idx}";
+        let tk: text::Text = "web:hist_title:${idx}";
+        let uk: text::Text = "web:hist_url:${idx}";
+        return @ui {
+            hstack(key: rk.view()) {
+                symbol(icons::history, size: 13.0f64, color: style::faint())
+                    .shrink(0.0f64)
+                    .set_input_transparent(true)
+                label("", key: tk.view(),
+                font_size: 12.0f64,
+                font_weight: vocab::FontWeight::Medium,
+                text_color: style::ink(),
+                line_break: vocab::LineBreak::TailTruncation,
+                max_lines: 1 as i64)
+                    .shrink(1.0f64)
+                    .min_width(0.0f64)
+                    .set_input_transparent(true)
+                label("", key: uk.view(),
+                font_size: 11.0f64,
+                text_color: style::faint(),
+                line_break: vocab::LineBreak::TailTruncation,
+                max_lines: 1 as i64)
+                    .grow(1.0f64)
+                    .shrink(1.0f64)
+                    .min_width(0.0f64)
+                    .set_input_transparent(true)
+            }
+            .height(26.0f64)
+                .align(flex::Align::Center)
+                .gap(7.0f64)
+                .padding_edge(flex::Edge::Horizontal, 8.0f64)
+                .set_corner_radius(vocab::Corners::all(6.0f64))
+                .gesture(on_click: this.on_open_history_item)
+        };
     }
 
     fn _build_tab_slot(ref this, idx: usize) -> core::Node {
@@ -701,6 +1007,16 @@ impl BrowserPane {
                         .shrink(1.0f64)
                         .min_width(60.0f64)
                         .height(28.0f64)
+                    style::circle_icon(icons::cookie, "web:persist_btn",
+                    title: "Isolated browser session (click to keep logins & history)",
+                    size: 28.0f64, icon_size: 16.0f64,
+                    color: style::muted(),
+                    on_click: this.on_toggle_persist)
+                    style::circle_icon(icons::history, "web:history_btn",
+                    title: "Browsing history",
+                    size: 28.0f64, icon_size: 16.5f64,
+                    color: style::muted(),
+                    on_click: this.on_toggle_history)
                     style::circle_icon(icons::open_in_new, "web:open_external",
                     title: "Open in system browser",
                     size: 28.0f64, icon_size: 16.0f64,
@@ -713,6 +1029,74 @@ impl BrowserPane {
                     .shrink(0.0f64)
                     .padding_edge(flex::Edge::Horizontal, 10.0f64)
                 style::rule()
+
+                // Collapsible browsing history & saved-session drawer
+                column(key: "web:history_panel") {
+                    hstack {
+                        label("Browsing history",
+                        font_size: 11.5f64,
+                        font_weight: vocab::FontWeight::Semibold,
+                        text_color: style::muted())
+                            .shrink(0.0f64)
+                        spacer().grow(1.0f64)
+                        text_button("Clear data", key: "web:history_clear",
+                        font_size: 11.5f64,
+                        font_weight: vocab::FontWeight::Medium,
+                        text_color: style::danger(),
+                        bordered: false,
+                        corner_radius: vocab::Corners::all(5.0f64),
+                        on_click: this.on_clear_history)
+                            .padding_edge(flex::Edge::Horizontal, 7.0f64)
+                            .padding_edge(flex::Edge::Vertical, 3.0f64)
+                            .set_background_color(style::danger_wash())
+                            .shrink(0.0f64)
+                    }
+                    .align(flex::Align::Center)
+                        .gap(8.0f64)
+
+                    hstack(key: "web:history_off_row") {
+                        label("Sessions are isolated — logins & history clear on close.",
+                        font_size: 11.5f64,
+                        text_color: style::muted(),
+                        line_break: vocab::LineBreak::WordWrap)
+                            .grow(1.0f64)
+                            .shrink(1.0f64)
+                            .min_width(0.0f64)
+                        text_button("Enable", key: "web:history_enable",
+                        font_size: 11.5f64,
+                        font_weight: vocab::FontWeight::Semibold,
+                        text_color: style::lime_text(),
+                        bordered: false,
+                        corner_radius: vocab::Corners::all(6.0f64),
+                        on_click: this.on_enable_history)
+                            .padding_edge(flex::Edge::Horizontal, 9.0f64)
+                            .padding_edge(flex::Edge::Vertical, 4.0f64)
+                            .set_background_color(style::lime_wash())
+                            .shrink(0.0f64)
+                    }
+                    .align(flex::Align::Center)
+                        .gap(10.0f64)
+
+                    label("No pages saved yet. Visit a site to record history.", key: "web:history_empty",
+                    font_size: 11.5f64,
+                    text_color: style::faint())
+
+                    this._build_history_slot(0 as usize)
+                    this._build_history_slot(1 as usize)
+                    this._build_history_slot(2 as usize)
+                    this._build_history_slot(3 as usize)
+                    this._build_history_slot(4 as usize)
+                    this._build_history_slot(5 as usize)
+                    this._build_history_slot(6 as usize)
+                    this._build_history_slot(7 as usize)
+                    this._build_history_slot(8 as usize)
+                    this._build_history_slot(9 as usize)
+                }
+                .gap(4.0f64)
+                    .shrink(0.0f64)
+                    .padding_edge(flex::Edge::Horizontal, 12.0f64)
+                    .padding_edge(flex::Edge::Vertical, 8.0f64)
+                    .set_background_color(style::card())
 
                 hstack(key: "web:agent_bar") {
                     style::dot(7.0f64, style::lime(), key: "web:agent_dot")
@@ -775,6 +1159,7 @@ impl BrowserPane {
     fn arm(ref this) {
         _ensure_state();
         _STATE.mounted = true;
+        this.persist_sub = events::on(EV_BROWSER_PERSIST_CHANGED, this.on_persist_changed_ev);
         var i: usize = 0 as usize;
         while i < _STATE.tabs.count() {
             if let option::Option::Some(tp) = _STATE.tabs.at_ptr(i) {
@@ -790,6 +1175,47 @@ impl BrowserPane {
     fn disarm(ref this) {
         _ensure_state();
         _STATE.mounted = false;
+        this.persist_sub = events::Subscription::none();
+    }
+
+    fn on_persist_changed_ev(ref this, _name: str) {
+        _sync_view();
+    }
+
+    fn on_toggle_persist(ref this, _sender: *u8) -> bool {
+        set_persistent_mode(!prefs::browser_persist());
+        return true;
+    }
+
+    fn on_toggle_history(ref this, _sender: *u8) -> bool {
+        _ensure_state();
+        _STATE.history_open = !_STATE.history_open;
+        _sync_view();
+        return true;
+    }
+
+    fn on_enable_history(ref this, _sender: *u8) {
+        set_persistent_mode(true);
+    }
+
+    fn on_clear_history(ref this, _sender: *u8) {
+        clear_browser_data(clear_webkit: true);
+    }
+
+    fn on_open_history_item(ref this, sender: *u8) -> bool {
+        guard let option::Option::Some(idx) = BrowserPane::_tab_index_from(sender, "web:hist:") else {
+            return true;
+        };
+        _ensure_state();
+        var target_url: text::Text = text::from_str("");
+        if let option::Option::Some(ep) = _STATE.history.at_ptr(idx) {
+            target_url = (*ep).url.clone();
+        }
+        if !target_url.is_empty() {
+            _STATE.history_open = false;
+            _open_url_in_active_tab(target_url.view());
+        }
+        return true;
     }
 
     fn sync(ref this) {
@@ -829,8 +1255,19 @@ impl BrowserPane {
 
     fn on_takeover(ref this, _sender: *u8) {
         _ensure_state();
+        var clear_tid: u64 = 0 as u64;
         if let option::Option::Some(tp) = _STATE.tabs.at_ptr(_STATE.active_tab) {
             (*tp).taken_over = !(*tp).taken_over;
+            if (*tp).taken_over {
+                (*tp).agent_activity = text::from_str("");
+                clear_tid = (*tp).id;
+            }
+        }
+        if clear_tid != (0 as u64) {
+            let wk: text::Text = _web_key(clear_tid);
+            if let option::Option::Some(w) = m_web::find(wk.view()) {
+                web_driver::eval_js(w.node(), "if(window.__d420_hud)window.__d420_hud.clear();", _eval_noop, 0 as *u8);
+            }
         }
         _sync_view();
     }
@@ -939,6 +1376,18 @@ fn agent_web_node(session_id: str) -> *core::Node {
         return w.node();
     }
     return 0 as *core::Node;
+}
+
+fn agent_set_activity(session_id: str, activity: str) {
+    _ensure_state();
+    guard let option::Option::Some(idx) = _session_tab_index(session_id) else { return; };
+    if let option::Option::Some(tp) = _STATE.tabs.at_ptr(idx) {
+        (*tp).agent_driving = true;
+        (*tp).agent_activity = text::from_str(activity);
+    }
+    if idx == _STATE.active_tab {
+        _sync_view();
+    }
 }
 
 fn show_for_agent(session_id: str) {
@@ -1271,5 +1720,46 @@ fn tabs_preserve_identity_on_switch_and_isolate_concurrent_sessions() {
         result::Result::Ok(j) => { assert j.equals("[]"); }
         result::Result::Err(_) => { assert false; }
     }
+    _STATE_LIVE = false;
+}
+
+#[test]
+fn browser_history_records_dedups_persists_and_clears() {
+    _STATE_LIVE = false;
+    _ensure_state();
+    let test_path: str = "/tmp/desk420-browser-history-test.json";
+    let _ = fs::remove_file(test_path);
+    _STATE.history_path_override = text::from_str(test_path);
+    _STATE.history_loaded = true;
+
+    // Record visits (using force: true to avoid mutating user's live settings.json).
+    _record_history_visit("about:blank", "Blank", force: true);
+    assert _STATE.history.count() == (0 as usize);
+
+    _record_history_visit("https://github.com/login", "Sign in to GitHub", force: true);
+    _record_history_visit("https://example.com/docs", "Docs", force: true);
+    _record_history_visit("https://github.com/login", "GitHub Dashboard", force: true);
+    assert _STATE.history.count() == (2 as usize);
+    if let option::Option::Some(h0) = _STATE.history.at_ptr(0 as usize) {
+        assert (*h0).url.equals("https://github.com/login");
+        assert (*h0).title.equals("GitHub Dashboard");
+    }
+    if let option::Option::Some(h1) = _STATE.history.at_ptr(1 as usize) {
+        assert (*h1).url.equals("https://example.com/docs");
+    }
+
+    // Reload from disk and verify round-trip.
+    _STATE.history.remove_all();
+    _STATE.history_loaded = false;
+    _ensure_history_loaded();
+    assert _STATE.history.count() == (2 as usize);
+    if let option::Option::Some(h0) = _STATE.history.at_ptr(0 as usize) {
+        assert (*h0).url.equals("https://github.com/login");
+    }
+
+    // Clear removes both in-memory entries and the on-disk history file.
+    clear_browser_data(clear_webkit: false);
+    assert _STATE.history.count() == (0 as usize);
+    assert !fs::exists(test_path);
     _STATE_LIVE = false;
 }

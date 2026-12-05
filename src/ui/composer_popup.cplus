@@ -10,6 +10,7 @@
 //   click-to-pick, with a focus guard so writing into an already-focused
 //   TextArea never triggers AppKit's textDidEndEditing overwrite.
 
+import "events/events" as events;
 import "facet/component" as component;
 import "facet/elements" as ui;
 import "facet/facet" as core;
@@ -213,22 +214,54 @@ fn _parse_row_index(prefix: str, key: str) -> option::Option[usize] {
 }
 
 struct _ScanFilesJob {
+    owner_id: u64,
     cwd: text::Text,
+    staged: vec::Vec[_IndexedFile],
     files: vec::Vec[_IndexedFile],
+    done: events::Signal[u64],
 }
 
 impl _ScanFilesJob: services::Job {
     fn run(ref this) {
-        this.files.remove_all();
+        this.staged.remove_all();
         let d: str = this.cwd.view();
         if d == "" || d.contains(".desk420/") || !fs::is_dir(d) { return; }
-        _scan_files_rec(d, "", 0 as usize, this.files);
+        _scan_files_rec(d, "", 0 as usize, this.staged);
     }
 
-    fn apply(ref this) {}
+    fn apply(ref this) {
+        this.files.remove_all();
+        for f in this.staged.drain() {
+            let _ = this.files.append(f);
+        }
+        this.done.emit(this.owner_id);
+    }
+}
+
+static _SCAN_JOB_LIVE: bool = false;
+static _SCAN_JOB: _ScanFilesJob = #zero::[_ScanFilesJob]();
+static _NEXT_POPUP_OWNER: u64 = 1 as u64;
+
+fn _ensure_scan_job() {
+    if !_SCAN_JOB_LIVE {
+        _SCAN_JOB = _ScanFilesJob {
+            owner_id: 0 as u64,
+            cwd: text::from_str(""),
+            staged: vec::new::[_IndexedFile](),
+            files: vec::new::[_IndexedFile](),
+            done: events::Signal[u64]::new(),
+        };
+        _SCAN_JOB_LIVE = true;
+    }
+}
+
+fn _watch_scan_job(f: fn(u64, *u8), ctx: *u8 = 0 as *u8) -> events::SignalSubscription[u64] {
+    _ensure_scan_job();
+    return _SCAN_JOB.done.on(f, ctx: ctx);
 }
 
 struct ComposerPopup {
+    owner_id: u64,
     prefix: text::Text,
     composer_key: text::Text,
     stage_key: text::Text,
@@ -242,14 +275,18 @@ struct ComposerPopup {
     want_cwd: text::Text,
     last_composer_text: text::Text,
     cached_files: vec::Vec[_IndexedFile],
-    scan_job: _ScanFilesJob,
+    scan_sub: events::SignalSubscription[u64],
+    scan_sub_bound: bool,
     pending_text: text::Text,
     has_pending_text: bool,
 }
 
 impl ComposerPopup {
     fn new(prefix: str, composer_key: str, stage_key: str = "") -> ComposerPopup {
+        let oid: u64 = _NEXT_POPUP_OWNER;
+        _NEXT_POPUP_OWNER = _NEXT_POPUP_OWNER +% (1 as u64);
         return ComposerPopup {
+            owner_id: oid,
             prefix: text::from_str(prefix),
             composer_key: text::from_str(composer_key),
             stage_key: text::from_str(stage_key),
@@ -263,10 +300,8 @@ impl ComposerPopup {
             want_cwd: text::from_str(""),
             last_composer_text: text::from_str(""),
             cached_files: vec::new::[_IndexedFile](),
-            scan_job: _ScanFilesJob {
-                cwd: text::from_str(""),
-                files: vec::new::[_IndexedFile](),
-            },
+            scan_sub: events::SignalSubscription[u64]::none(),
+            scan_sub_bound: false,
             pending_text: text::from_str(""),
             has_pending_text: false,
         };
@@ -284,16 +319,29 @@ impl ComposerPopup {
         if this.scanned && this.cached_cwd.equals(cwd) {
             return;
         }
+        if !this.scan_sub_bound {
+            this.scan_sub = _watch_scan_job(this.on_scan_done);
+            this.scan_sub_bound = true;
+        }
+        _ensure_scan_job();
         this.want_cwd = text::from_str(cwd);
-        this.scan_job.cwd = text::from_str(cwd);
-        let _ = services::run_job(this.scan_job, then: this.on_scan_done);
+        _SCAN_JOB.owner_id = this.owner_id;
+        _SCAN_JOB.cwd = text::from_str(cwd);
+        let _ = services::run_job(_SCAN_JOB);
     }
 
-    fn on_scan_done(ref this) {
-        this.cached_cwd = this.scan_job.cwd.clone();
+    fn on_scan_done(ref this, ev_owner: u64) {
+        if ev_owner != this.owner_id {
+            if !this.want_cwd.is_empty() && !this.want_cwd.equals(this.cached_cwd.view()) {
+                let next: text::Text = this.want_cwd.clone();
+                this._kick_file_scan(next.view());
+            }
+            return;
+        }
+        this.cached_cwd = _SCAN_JOB.cwd.clone();
         this.scanned = true;
         this.cached_files.remove_all();
-        for f in this.scan_job.files.drain() {
+        for f in _SCAN_JOB.files.drain() {
             let _ = this.cached_files.append(f);
         }
         if !this.want_cwd.is_empty() && !this.want_cwd.equals(this.cached_cwd.view()) {

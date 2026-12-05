@@ -691,7 +691,8 @@ fn _default_prefs_path() -> text::Text {
 fn _ensure() {
     if !_SESS_LIVE {
         let pp: text::Text = _default_prefs_path();
-        _SESS = SessionsStore::new(prefs_path: pp.view());
+        _SESS = SessionsStore::new();
+        _SESS._prefs_path = pp;
         _SESS.load_prefs();
         _SESS_LIVE = true;
     }

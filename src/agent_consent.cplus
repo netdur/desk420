@@ -24,8 +24,14 @@ fn revoke_all() {
 }
 
 fn answered(index: i32, ctx: *u8) {
-    if index == 0 { consent::allow_pending(); return; }
-    consent::deny_pending();
+    let who: text::Text = text::from_str(consent::pending());
+    consent::cancel_pending();
+    if who.is_empty() { return; }
+    if index == 0 {
+        consent::allow(who.view());
+        return;
+    }
+    consent::deny(who.view());
 }
 
 fn show(ctx: *u8) {

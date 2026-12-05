@@ -863,15 +863,44 @@ fn _project_name() -> text::Text {
 struct _FileTreeJob {
     cwd: text::Text,
     expanded: string_set::StringSet,
+    staged: vec::Vec[file_tree::TreeEntry],
     entries: vec::Vec[file_tree::TreeEntry],
+    done: events::Signal[u64],
 }
 
 impl _FileTreeJob: services::Job {
     fn run(ref this) {
-        this.entries = file_tree::build_visible(this.cwd.view(), this.expanded);
+        this.staged = file_tree::build_visible(this.cwd.view(), this.expanded);
     }
 
-    fn apply(ref this) {}
+    fn apply(ref this) {
+        this.entries.remove_all();
+        for e in this.staged.drain() {
+            let _ = this.entries.append(e);
+        }
+        this.done.emit(1 as u64);
+    }
+}
+
+static _TREE_JOB_LIVE: bool = false;
+static _TREE_JOB: _FileTreeJob = #zero::[_FileTreeJob]();
+
+fn _ensure_tree_job() {
+    if !_TREE_JOB_LIVE {
+        _TREE_JOB = _FileTreeJob {
+            cwd: text::from_str(""),
+            expanded: string_set::new(),
+            staged: vec::new::[file_tree::TreeEntry](),
+            entries: vec::new::[file_tree::TreeEntry](),
+            done: events::Signal[u64]::new(),
+        };
+        _TREE_JOB_LIVE = true;
+    }
+}
+
+fn _watch_tree_job(f: fn(u64, *u8), ctx: *u8 = 0 as *u8) -> events::SignalSubscription[u64] {
+    _ensure_tree_job();
+    return _TREE_JOB.done.on(f, ctx: ctx);
 }
 
 struct ChatScreen {
@@ -885,7 +914,6 @@ struct ChatScreen {
     expanded_dirs: string_set::StringSet,
     file_tree_cwd: text::Text,
     file_tree_epoch: u64,
-    tree_job: _FileTreeJob,
     tree_dirty: bool,
     epoch: u64,
     visible_blocks: usize,
@@ -916,6 +944,7 @@ struct ChatScreen {
     tab: InspectorTab,
     store_sub: events::SignalSubscription[conversation::StoreChange],
     status_sub: events::SignalSubscription[engine::EngineStateEvent],
+    tree_sub: events::SignalSubscription[u64],
     browser_tab_sub: events::Subscription,
     slash_sub: events::Subscription,
     paste_img_sub: events::Subscription,
@@ -935,11 +964,6 @@ impl ChatScreen {
             expanded_dirs: string_set::new(),
             file_tree_cwd: text::from_str(""),
             file_tree_epoch: 0 as u64,
-            tree_job: _FileTreeJob {
-                cwd: text::from_str(""),
-                expanded: string_set::new(),
-                entries: vec::new::[file_tree::TreeEntry](),
-            },
             tree_dirty: false,
             epoch: 0 as u64,
             visible_blocks: INITIAL_TAIL_BLOCKS,
@@ -970,6 +994,7 @@ impl ChatScreen {
             tab: InspectorTab::from_slug(ui_state::inspector_tab().view()),
             store_sub: events::SignalSubscription[conversation::StoreChange]::none(),
             status_sub: events::SignalSubscription[engine::EngineStateEvent]::none(),
+            tree_sub: events::SignalSubscription[u64]::none(),
             browser_tab_sub: events::Subscription::none(),
             slash_sub: events::Subscription::none(),
             paste_img_sub: events::Subscription::none(),
@@ -1953,19 +1978,20 @@ impl ChatScreen {
     }
 
     fn _kick_file_tree_job(ref this) {
+        _ensure_tree_job();
         this.tree_dirty = false;
-        this.tree_job.cwd = this.file_tree_cwd.clone();
-        this.tree_job.expanded = file_tree::clone_string_set(this.expanded_dirs);
-        if !services::run_job(this.tree_job, then: this.on_file_tree_loaded) {
+        _TREE_JOB.cwd = this.file_tree_cwd.clone();
+        _TREE_JOB.expanded = file_tree::clone_string_set(this.expanded_dirs);
+        if !services::run_job(_TREE_JOB) {
             this.tree_dirty = true;
         }
     }
 
-    fn on_file_tree_loaded(ref this) {
+    fn on_file_tree_loaded(ref this, _gen: u64) {
         this.file_tree_epoch = this.file_tree_epoch +% (1 as u64);
         let fv: *vec::Vec[file_tree::TreeEntry] = this.file_entries.as_vec_ptr();
         (*fv).remove_all();
-        for e in this.tree_job.entries.drain() {
+        for e in _TREE_JOB.entries.drain() {
             let _ = (*fv).append(e);
         }
         this.file_entries.note_reload();
@@ -2045,6 +2071,8 @@ impl ChatScreen {
                     .align(flex::Align::Center)
                     .gap(6.0f64)
                     .padding_edge(flex::Edge::Left, indent)
+                    .set_tooltip(nm.view())
+                    .set_accessibility_label(nm.view())
                     .gesture(on_click: this.on_file_row_tapped)
 
                 style::circle_icon(icons::add, ref_key.view(),
@@ -2128,7 +2156,8 @@ impl ChatScreen {
 
     fn on_file_preview_ref(ref this, _sender: *u8) -> bool {
         if !this.preview_file_rel.is_empty() {
-            this._insert_composer_ref(this.preview_file_rel.view(), false);
+            let rel: text::Text = this.preview_file_rel.clone();
+            this._insert_composer_ref(rel.view(), false);
         }
         return true;
     }
@@ -2252,19 +2281,30 @@ impl ChatScreen {
         style::show("preview:git_status", !g_act.is_empty());
         let cwd: text::Text = engine::active_cwd();
         let has_repo_cwd: bool = !cwd.is_empty() && !cwd.contains(".desk420/chats");
-        style::show("preview:git_toolbar", has_repo_cwd);
-        style::show("preview:commit_bar", has_repo_cwd);
-
         let br: text::Text = engine::git_branch();
+        let is_git_repo: bool = has_repo_cwd && !br.is_empty();
+        style::show("preview:git_toolbar", is_git_repo);
+        style::show("preview:commit_bar", is_git_repo);
+        if !has_prev {
+            let empty_msg: str = if is_git_repo {
+                "Working tree clean — no local changes."
+            } else if has_repo_cwd {
+                "This folder is not a git repository."
+            } else {
+                "File changes in this run show here."
+            };
+            style::set_label("preview:empty:label", empty_msg);
+        }
+
         style::set_label("preview:branch_badge", br.view());
-        style::show("preview:branch_badge", has_repo_cwd && !br.is_empty());
-        style::show("preview:rm_worktree", has_repo_cwd && worktree::is_worktree_path(cwd.view()));
+        style::show("preview:branch_badge", is_git_repo);
+        style::show("preview:rm_worktree", is_git_repo && worktree::is_worktree_path(cwd.view()));
 
         let filter_p: text::Text = engine::git_filter_path();
         if !filter_p.is_empty() {
             style::set_label("preview:filter_label", "Diff: ${filter_p.view()}");
         }
-        style::show("preview:filter_bar", has_repo_cwd && !filter_p.is_empty());
+        style::show("preview:filter_bar", is_git_repo && !filter_p.is_empty());
 
         let gfiles: vec::Vec[engine::GitFileChange] = engine::git_files();
         let gcount: usize = gfiles.count();
@@ -2279,7 +2319,7 @@ impl ChatScreen {
             gi = gi +% (1 as usize);
         }
         this.git_file_rows.note_reload();
-        let show_files: bool = has_repo_cwd && gcount > (0 as usize);
+        let show_files: bool = is_git_repo && gcount > (0 as usize);
         style::show("preview:files_list", show_files);
         if show_files {
             if let option::Option::Some(fn_node) = mount::find("preview:files_list") {
@@ -3109,6 +3149,19 @@ impl ChatScreen {
     fn _tab(ref this, title: str, name: str) -> core::Node {
         let k: text::Text = "conv:tab:${name}";
         let lk: text::Text = "conv:tab:${name}:label";
+        let tip: text::Text = if name == "run" {
+            text::from_str("Run (⌘1)")
+        } else if name == "files" {
+            text::from_str("Files (⌘2)")
+        } else if name == "browser" {
+            text::from_str("Browser (⌘3)")
+        } else if name == "terminal" {
+            text::from_str("Terminal (⌘4)")
+        } else if name == "preview" {
+            text::from_str("Changes (⌘5)")
+        } else {
+            text::from_str(title)
+        };
         return @ui {
             column(key: k.view()) {
                 label(title, key: lk.view(),
@@ -3123,14 +3176,17 @@ impl ChatScreen {
                 .align(flex::Align::Center)
                 .padding_edge(flex::Edge::Horizontal, 10.0f64)
                 .set_corner_radius(vocab::Corners::all(8.0f64))
+                .set_tooltip(tip.view())
+                .set_accessibility_label(title)
                 .gesture(on_click: this.on_tab)
         };
     }
 
     fn _empty_note(this, key: str, line: str) -> core::Node {
+        let lbl_key: text::Text = "${key}:label";
         return @ui {
             column(key: key) {
-                label(line, font_size: 14.0f64, text_color: style::muted(),
+                label(line, key: lbl_key.view(), font_size: 14.0f64, text_color: style::muted(),
                 text_align: vocab::TextAlign::Center,
                 line_break: vocab::LineBreak::WordWrap)
             }
@@ -3485,30 +3541,51 @@ impl ChatScreen: component::Component {
                                 .padding_edge(flex::Edge::Horizontal, 7.0f64)
                                 .padding_edge(flex::Edge::Vertical, 4.0f64)
                                 .set_background_color(style::chip())
+                                .shrink(0.0f64)
                             text_button("Discard", key: "preview:discard_all",
                             font_size: 11.0f64,
                             font_weight: vocab::FontWeight::Medium,
                             text_color: style::danger(),
                             bordered: false,
+                            corner_radius: vocab::Corners::all(6.0f64),
                             on_click: this.on_git_discard)
+                                .padding_edge(flex::Edge::Horizontal, 7.0f64)
+                                .padding_edge(flex::Edge::Vertical, 4.0f64)
+                                .set_background_color(style::danger_wash())
+                                .shrink(0.0f64)
                             text_button("Push", key: "preview:push",
                             font_size: 11.0f64,
                             font_weight: vocab::FontWeight::Medium,
                             text_color: style::muted(),
                             bordered: false,
+                            corner_radius: vocab::Corners::all(6.0f64),
                             on_click: this.on_git_push)
+                                .padding_edge(flex::Edge::Horizontal, 7.0f64)
+                                .padding_edge(flex::Edge::Vertical, 4.0f64)
+                                .set_background_color(style::chip())
+                                .shrink(0.0f64)
                             text_button("PR", key: "preview:pr",
                             font_size: 11.0f64,
                             font_weight: vocab::FontWeight::Medium,
                             text_color: style::muted(),
                             bordered: false,
+                            corner_radius: vocab::Corners::all(6.0f64),
                             on_click: this.on_git_pr)
+                                .padding_edge(flex::Edge::Horizontal, 7.0f64)
+                                .padding_edge(flex::Edge::Vertical, 4.0f64)
+                                .set_background_color(style::chip())
+                                .shrink(0.0f64)
                             text_button("Drop WT", key: "preview:rm_worktree",
                             font_size: 11.0f64,
                             font_weight: vocab::FontWeight::Medium,
                             text_color: style::danger(),
                             bordered: false,
+                            corner_radius: vocab::Corners::all(6.0f64),
                             on_click: this.on_remove_worktree)
+                                .padding_edge(flex::Edge::Horizontal, 7.0f64)
+                                .padding_edge(flex::Edge::Vertical, 4.0f64)
+                                .set_background_color(style::danger_wash())
+                                .shrink(0.0f64)
                             spacer().grow(1.0f64)
                             style::circle_icon(icons::refresh, "preview:refresh",
                             title: "Refresh git diff",
@@ -3653,6 +3730,7 @@ impl ChatScreen: component::Lifecycle {
 
         this.store_sub = conversation::watch(this.on_store_changed);
         this.status_sub = engine::watch_status(this.on_status_changed);
+        this.tree_sub = _watch_tree_job(this.on_file_tree_loaded);
         this.browser_tab_sub = events::on(browser_pane::EV_SHOW_BROWSER_TAB, this.on_show_browser_tab);
         this.slash_sub = events::on(EV_CHAT_SLASH, this.on_slash_event);
         this.paste_img_sub = events::on(EV_CHAT_PASTE_IMAGE, this.on_paste_image_event);

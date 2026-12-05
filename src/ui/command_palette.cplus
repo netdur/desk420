@@ -430,6 +430,8 @@ impl CommandPaletteScreen {
                     .padding_edge(flex::Edge::Horizontal, 12.0f64)
                     .set_background_color(bg)
                     .set_corner_radius(vocab::Corners::all(8.0f64))
+                    .set_tooltip(title.view())
+                    .set_accessibility_label(title.view())
                     .gesture(on_click: this.on_row_click)
             }
             .height(42.0f64)
