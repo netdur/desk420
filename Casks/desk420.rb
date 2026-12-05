@@ -1,6 +1,6 @@
 cask "desk420" do
-  version "0.1.4"
-  sha256 "4078154269142687a6bd2f8eb757407b4fcd0902f2d98cb51af699e408809787"
+  version "0.1.5"
+  sha256 "1529b8e71243f52a7a0da55b0ad0d2950dcc9bd5d911319db8ef86723e39bd5c"
 
   url "https://github.com/netdur/desk420/releases/download/v#{version}/Desk420-#{version}-arm64.dmg"
   name "Desk420"
