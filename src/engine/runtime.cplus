@@ -124,6 +124,8 @@ struct GitFileChange {
     path: text::Text,
     staged: bool,
     unstaged: bool,
+    added: i64,
+    removed: i64,
 }
 
 impl GitFileChange {
@@ -133,6 +135,8 @@ impl GitFileChange {
             path: this.path.clone(),
             staged: this.staged,
             unstaged: this.unstaged,
+            added: this.added,
+            removed: this.removed,
         };
     }
 }
@@ -184,6 +188,8 @@ fn parse_porcelain_changes(raw: str) -> vec::Vec[GitFileChange] {
                             path: clean_p,
                             staged: is_staged,
                             unstaged: is_unstaged,
+                            added: 0 as i64,
+                            removed: 0 as i64,
                         });
                     }
                 }
@@ -194,12 +200,168 @@ fn parse_porcelain_changes(raw: str) -> vec::Vec[GitFileChange] {
     return out;
 }
 
+fn apply_numstat_to_files(ref files: vec::Vec[GitFileChange], raw_numstat: str) {
+    if raw_numstat == "" { return; }
+    let lines: vec::Vec[str] = raw_numstat.split(separator: "\n");
+    var i: usize = 0 as usize;
+    while i < lines.count() {
+        if let option::Option::Some(line) = lines.at(i) {
+            if !line.is_empty() {
+                let cols: vec::Vec[str] = line.split(separator: "\t");
+                if cols.count() >= (3 as usize) {
+                    let a_s: str = match cols.at(0 as usize) {
+                        option::Option::Some(v) => v.trim(),
+                        option::Option::None => "",
+                    };
+                    let r_s: str = match cols.at(1 as usize) {
+                        option::Option::Some(v) => v.trim(),
+                        option::Option::None => "",
+                    };
+                    let p_s: str = match cols.at(2 as usize) {
+                        option::Option::Some(v) => v.trim(),
+                        option::Option::None => "",
+                    };
+                    let a_n: i64 = match a_s.to_i64() {
+                        option::Option::Some(v) => v,
+                        option::Option::None => 0 as i64,
+                    };
+                    let r_n: i64 = match r_s.to_i64() {
+                        option::Option::Some(v) => v,
+                        option::Option::None => 0 as i64,
+                    };
+                    if !p_s.is_empty() && (a_n > (0 as i64) || r_n > (0 as i64)) {
+                        var fi: usize = 0 as usize;
+                        while fi < files.count() {
+                            if let option::Option::Some(fp) = files.at_ptr(fi) {
+                                if (*fp).path.equals(p_s) {
+                                    (*fp).added = (*fp).added +% a_n;
+                                    (*fp).removed = (*fp).removed +% r_n;
+                                    break;
+                                }
+                            }
+                            fi = fi +% (1 as usize);
+                        }
+                    }
+                }
+            }
+        }
+        i = i +% (1 as usize);
+    }
+}
+
+fn _count_file_lines(abs_path: str) -> i64 {
+    guard let result::Result::Ok(body) = fs::read_to_string(abs_path) else {
+        return 0 as i64;
+    };
+    let n: usize = body.count();
+    if n == (0 as usize) || n > (262144 as usize) { return 0 as i64; }
+    var lines: i64 = 1 as i64;
+    var i: usize = 0 as usize;
+    while i < n {
+        if let option::Option::Some(b) = body.byte_at(i) {
+            if b == (10 as u8) && i +% (1 as usize) < n {
+                lines = lines +% (1 as i64);
+            }
+        }
+        i = i +% (1 as usize);
+    }
+    return lines;
+}
+
+fn suggest_commit_message(files: vec::Vec[GitFileChange]) -> text::Text {
+    let n: usize = files.count();
+    if n == (0 as usize) { return text::from_str(""); }
+    var added_files: usize = 0 as usize;
+    var deleted_files: usize = 0 as usize;
+    var docs_only: bool = true;
+    var tests_only: bool = true;
+    var scope: text::Text = text::from_str("");
+    var scope_mixed: bool = false;
+    var names: text::Text = text::new();
+
+    var i: usize = 0 as usize;
+    while i < n {
+        if let option::Option::Some(fp) = files.at_ptr(i) {
+            let st: str = (*fp).status.view();
+            let p: str = (*fp).path.view();
+            if st == "A" || st == "?" { added_files = added_files +% (1 as usize); }
+            if st == "D" { deleted_files = deleted_files +% (1 as usize); }
+            if !p.has_suffix(".md") && !p.has_prefix("docs/") {
+                docs_only = false;
+            }
+            if !p.contains("test") && !p.has_prefix("fixtures/") {
+                tests_only = false;
+            }
+            // Extract top meaningful scope folder (skip generic "src/").
+            var seg: str = "";
+            let parts: vec::Vec[str] = p.split(separator: "/");
+            if parts.count() >= (3 as usize) {
+                if let option::Option::Some(p0) = parts.at(0 as usize) {
+                    if p0 == "src" {
+                        if let option::Option::Some(p1) = parts.at(1 as usize) { seg = p1; }
+                    } else {
+                        seg = p0;
+                    }
+                }
+            } else if parts.count() == (2 as usize) {
+                if let option::Option::Some(p0) = parts.at(0 as usize) {
+                    if p0 != "src" { seg = p0; }
+                }
+            }
+            if seg != "" {
+                if scope.is_empty() {
+                    scope = text::from_str(seg);
+                } else if !scope.equals(seg) {
+                    scope_mixed = true;
+                }
+            }
+            if i < (2 as usize) {
+                let base: str = path::file_name(p);
+                let label: str = if base != "" { base } else { p };
+                if !names.is_empty() { let _ = names.append(", "); }
+                let _ = names.append(label);
+            }
+        }
+        i = i +% (1 as usize);
+    }
+
+    let kind: str = if docs_only {
+        "docs"
+    } else if tests_only {
+        "test"
+    } else if added_files == n {
+        "feat"
+    } else if deleted_files == n {
+        "chore"
+    } else {
+        "feat"
+    };
+    let verb: str = if added_files == n {
+        "add"
+    } else if deleted_files == n {
+        "remove"
+    } else {
+        "update"
+    };
+    let prefix: text::Text = if !scope.is_empty() && !scope_mixed {
+        "${kind}(${scope.view()})"
+    } else {
+        text::from_str(kind)
+    };
+    if n <= (2 as usize) {
+        return "${prefix.view()}: ${verb} ${names.view()}";
+    }
+    let more: usize = n -% (2 as usize);
+    return "${prefix.view()}: ${verb} ${names.view()} and ${more} more";
+}
+
 enum _EngineCmd {
     Start,
     Retry,
     InstallGrokCli,
     SignIn,
     SendPrompt(text::Text, vec::Vec[types::Attachment]),
+    StartParallelCompare(text::Text, text::Text, text::Text, vec::Vec[types::Attachment]), // cwd_a, cwd_b, prompt, attachments
     Cancel,
     NewChat(text::Text),                    // cwd (empty = fresh per-chat scratch)
     RefreshSessions,
@@ -991,11 +1153,41 @@ fn _fetch_local_git_diff(cwd: str, ui_tx: channel::Channel[_UiUpdate], action_no
     let _ = a_porc.append(text::from_str("status"));
     let _ = a_porc.append(text::from_str("--porcelain=v1"));
     let porc_out: process::Output = _run_git(repo_root.view(), a_porc);
-    let parsed_files: vec::Vec[GitFileChange] = if porc_out.code == (0 as i32) {
+    var parsed_files: vec::Vec[GitFileChange] = if porc_out.code == (0 as i32) {
         parse_porcelain_changes(porc_out.stdout.view())
     } else {
         vec::new::[GitFileChange]()
     };
+    if parsed_files.count() > (0 as usize) {
+        var ns_cached: vec::Vec[text::Text] = vec::new::[text::Text]();
+        let _ = ns_cached.append(text::from_str("diff"));
+        let _ = ns_cached.append(text::from_str("--cached"));
+        let _ = ns_cached.append(text::from_str("--numstat"));
+        let nsc_out: process::Output = _run_git(repo_root.view(), ns_cached);
+        if nsc_out.code == (0 as i32) {
+            apply_numstat_to_files(parsed_files, nsc_out.stdout.view());
+        }
+
+        var ns_work: vec::Vec[text::Text] = vec::new::[text::Text]();
+        let _ = ns_work.append(text::from_str("diff"));
+        let _ = ns_work.append(text::from_str("--numstat"));
+        let nsw_out: process::Output = _run_git(repo_root.view(), ns_work);
+        if nsw_out.code == (0 as i32) {
+            apply_numstat_to_files(parsed_files, nsw_out.stdout.view());
+        }
+
+        // Count lines for small untracked files so newly added files show +N.
+        var ui: usize = 0 as usize;
+        while ui < parsed_files.count() {
+            if let option::Option::Some(fp) = parsed_files.at_ptr(ui) {
+                if (*fp).status.equals("?") && (*fp).added == (0 as i64) {
+                    let abs_p: text::Text = path::join(base: repo_root.view(), child: (*fp).path.view());
+                    (*fp).added = _count_file_lines(abs_p.view());
+                }
+            }
+            ui = ui +% (1 as usize);
+        }
+    }
     _queue_ui(ui_tx, _UiUpdate::GitFilesUpdated(branch_name, parsed_files));
 
     var buf: text::Text = text::new();
@@ -2489,6 +2681,123 @@ fn _worker_main(take args: _WorkerArgs) -> i32 {
                         _fetch_session_list(sups, ui_tx);
                     }
                 }
+                _EngineCmd::StartParallelCompare(cwd_a, cwd_b, prompt_txt, attachments) => {
+                    let _ = _ensure_supervisor(sups, chats_root.view(), ui_tx);
+                    var any_created: bool = false;
+                    if let option::Option::Some(sp) = sups.at_ptr(0 as usize) {
+                        var cwds: vec::Vec[text::Text] = vec::new::[text::Text]();
+                        let _ = cwds.append(cwd_a.clone());
+                        let _ = cwds.append(cwd_b.clone());
+                        var first_sid: text::Text = text::from_str("");
+                        var first_cwd: text::Text = text::from_str("");
+                        let raw_label: str = prompt_txt.view().trim();
+                        let short_prompt: str = if raw_label.count() > (42 as usize) {
+                            match raw_label.slice(from: 0 as usize, to: 42 as usize) {
+                                option::Option::Some(sl) => sl,
+                                option::Option::None => raw_label,
+                            }
+                        } else {
+                            raw_label
+                        };
+                        var run_i: usize = 0 as usize;
+                        while run_i < cwds.count() {
+                            if let option::Option::Some(cwdp) = cwds.at_ptr(run_i) {
+                                let use_cwd: text::Text = (*cwdp).clone();
+                                let tag: str = if run_i == (0 as usize) { "[A]" } else { "[B]" };
+                                let pending_grant_key: text::Text = browser_mcp::next_pending_session_key();
+                                if let option::Option::Some(pn) = (*sp).send_request("session/new", types::params_session_new_with_mcp(use_cwd.view(), _session_mcp_servers(pending_grant_key.view(), use_cwd.view()))) {
+                                    match pn.wait_timeout(15000 as i64) {
+                                        client::WaitOutcome::Response(rn) => {
+                                            var has_err: bool = false;
+                                            if let option::Option::Some(e) = rn.error {
+                                                has_err = true;
+                                                browser_mcp::revoke_session(pending_grant_key.view());
+                                                if e.code == (-32000 as i64) || e.message.contains("Authentication") {
+                                                    _post_ui(ui_tx, _UiUpdate::StatusChanged(StatusKind::NeedsAuth, e.message.clone()));
+                                                } else {
+                                                    _post_ui(ui_tx, _UiUpdate::StatusChanged(StatusKind::Failed, e.message.clone()));
+                                                }
+                                            }
+                                            if !has_err {
+                                                if let option::Option::Some(rv) = rn.result {
+                                                    if let option::Option::Some(sn) = types::decode_session_new(rv) {
+                                                        let sid: text::Text = sn.session_id.clone();
+                                                        any_created = true;
+                                                        browser_mcp::bind_session_id(pending_grant_key.view(), sid.view());
+                                                        _set_session_mode(session_modes, sid.view(), default_approval_mode);
+                                                        _set_session_cwd(session_modes, sid.view(), use_cwd.view());
+                                                        if run_i == (0 as usize) {
+                                                            first_sid = sid.clone();
+                                                            first_cwd = use_cwd.clone();
+                                                            current_sid = sid.clone();
+                                                            pending_cwd = use_cwd.clone();
+                                                            _post_ui(ui_tx, _UiUpdate::ActiveSession(sid.clone(), use_cwd.clone()));
+                                                        }
+                                                        if let option::Option::Some(co) = rv.value(for_key: "configOptions") {
+                                                            _post_ui(ui_tx, _UiUpdate::ConfigOptionsUpdated(sid.clone(), types::decode_config_options(co)));
+                                                        }
+                                                        var pk: usize = 0 as usize;
+                                                        while pk < pending_cfg_ids.count() {
+                                                            if let option::Option::Some(idp) = pending_cfg_ids.at_ptr(pk) {
+                                                                if let option::Option::Some(vp) = pending_cfg_vals.at_ptr(pk) {
+                                                                    _send_set_config_option(sp, sid.view(), (*idp).view(), (*vp).view(), ui_tx);
+                                                                }
+                                                            }
+                                                            pk = pk +% (1 as usize);
+                                                        }
+                                                        let run_title: text::Text = if short_prompt.is_empty() {
+                                                            "${tag} Compare run"
+                                                        } else {
+                                                            "${tag} ${short_prompt}"
+                                                        };
+                                                        if let option::Option::Some(pr) = (*sp).send_request("_x.ai/session/rename", types::params_session_rename(sid.view(), run_title.view())) {
+                                                            let _ = pr.wait_timeout(2000 as i64);
+                                                        }
+                                                        _post_ui(ui_tx, _UiUpdate::SessionRenamed(sid.clone(), run_title));
+                                                        var cloned_att: vec::Vec[types::Attachment] = vec::new::[types::Attachment]();
+                                                        var ai: usize = 0 as usize;
+                                                        while ai < attachments.count() {
+                                                            if let option::Option::Some(ap) = attachments.at_ptr(ai) {
+                                                                let _ = cloned_att.append((*ap).clone());
+                                                            }
+                                                            ai = ai +% (1 as usize);
+                                                        }
+                                                        _post_ui(ui_tx, _UiUpdate::TurnBegan(sid.clone(), prompt_txt.clone()));
+                                                        if let option::Option::Some(pp) = (*sp).send_request(
+                                                            "session/prompt",
+                                                            types::params_session_prompt(sid.view(), prompt_txt.view(), cloned_att),
+                                                        ) {
+                                                            let _ = in_flight.append(_InFlightPrompt {
+                                                                session_id: sid.clone(),
+                                                                pending: pp,
+                                                            });
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        _ => {
+                                            browser_mcp::revoke_session(pending_grant_key.view());
+                                        }
+                                    }
+                                }
+                            }
+                            run_i = run_i +% (1 as usize);
+                        }
+                        if any_created {
+                            default_approval_mode = ApprovalMode::Ask;
+                            pending_cfg_ids.remove_all();
+                            pending_cfg_vals.remove_all();
+                        }
+                        if !first_sid.is_empty() {
+                            current_sid = first_sid;
+                            pending_cwd = first_cwd;
+                        }
+                    }
+                    if any_created {
+                        _fetch_session_list(sups, ui_tx);
+                    }
+                }
                 _EngineCmd::Shutdown => {
                     if let option::Option::Some(sp) = sups.at_ptr(0 as usize) {
                         (*sp).shutdown();
@@ -2729,6 +3038,14 @@ fn send_prompt(prompt_text: str) {
 }
 fn send_prompt_with_attachments(prompt_text: str, take attachments: vec::Vec[types::Attachment]) {
     _send_cmd(_EngineCmd::SendPrompt(text::from_str(prompt_text), attachments));
+}
+fn start_parallel_compare(cwd_a: str, cwd_b: str, prompt_text: str, take attachments: vec::Vec[types::Attachment]) {
+    _send_cmd(_EngineCmd::StartParallelCompare(
+        text::from_str(cwd_a),
+        text::from_str(cwd_b),
+        text::from_str(prompt_text),
+        attachments,
+    ));
 }
 fn rewind_last() { _send_cmd(_EngineCmd::RewindTo(-1 as i64, RewindMode::All)); }
 fn rewind_to(prompt_ordinal: i64, mode: RewindMode) {
@@ -2977,6 +3294,34 @@ fn git_files() -> vec::Vec[GitFileChange] {
         i = i +% (1 as usize);
     }
     return out;
+}
+fn git_total_added() -> i64 {
+    _ensure();
+    var total: i64 = 0 as i64;
+    var i: usize = 0 as usize;
+    while i < _STATE.git_files.count() {
+        if let option::Option::Some(fp) = _STATE.git_files.at_ptr(i) {
+            total = total +% (*fp).added;
+        }
+        i = i +% (1 as usize);
+    }
+    return total;
+}
+fn git_total_removed() -> i64 {
+    _ensure();
+    var total: i64 = 0 as i64;
+    var i: usize = 0 as usize;
+    while i < _STATE.git_files.count() {
+        if let option::Option::Some(fp) = _STATE.git_files.at_ptr(i) {
+            total = total +% (*fp).removed;
+        }
+        i = i +% (1 as usize);
+    }
+    return total;
+}
+fn git_suggested_commit_message() -> text::Text {
+    let files: vec::Vec[GitFileChange] = git_files();
+    return suggest_commit_message(files);
 }
 fn git_commit(msg: str) { _send_cmd(_EngineCmd::GitCommit(text::from_str(msg))); }
 
@@ -3297,4 +3642,10 @@ fn porcelain_parser_and_github_compare_url_work() {
 
     assert _github_compare_url("git@github.com:netdur/desk420.git", "feat/x").equals("https://github.com/netdur/desk420/compare/feat/x?expand=1");
     assert _github_compare_url("https://github.com/netdur/desk420.git", "main").equals("https://github.com/netdur/desk420/compare/main?expand=1");
+
+    var mfiles: vec::Vec[GitFileChange] = parse_porcelain_changes(" M src/ui/browser_pane.cplus\n M src/ui/chat_screen.cplus\n");
+    apply_numstat_to_files(mfiles, "42\t7\tsrc/ui/browser_pane.cplus\n18\t3\tsrc/ui/chat_screen.cplus\n");
+    guard let option::Option::Some(mf0) = mfiles.at_ptr(0 as usize) else { assert false; return; };
+    assert (*mf0).added == (42 as i64) && (*mf0).removed == (7 as i64);
+    assert suggest_commit_message(mfiles).equals("feat(ui): update browser_pane.cplus, chat_screen.cplus");
 }

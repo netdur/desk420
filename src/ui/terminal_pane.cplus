@@ -1,6 +1,7 @@
 // src/ui/terminal_pane.cplus — embedded interactive PTY terminal for the
 // conversation inspector's Terminal tab, alongside a toggle for Grok's command log.
 
+import "events/events" as events;
 import "facet/elements" as ui;
 import "facet/facet" as core;
 import "facet/icons" as icons;
@@ -19,6 +20,57 @@ import "terminal/widget" as terminal;
 import "../engine/runtime" as engine;
 import "../store/ui_state" as ui_state;
 import "./style" as style;
+
+const EV_TERM_SEND_TO_COMPOSER: str = "desk420.term.send_to_composer";
+
+static _TERM_PAYLOAD_LIVE: bool = false;
+static _TERM_PAYLOAD: text::Text = #zero::[text::Text]();
+
+fn take_composer_payload() -> text::Text {
+    if !_TERM_PAYLOAD_LIVE { return text::from_str(""); }
+    let out: text::Text = _TERM_PAYLOAD.clone();
+    _TERM_PAYLOAD = text::from_str("");
+    return out;
+}
+
+fn _emit_term_to_composer(payload: str) {
+    if payload.trim().is_empty() { return; }
+    _TERM_PAYLOAD = text::from_str(payload);
+    _TERM_PAYLOAD_LIVE = true;
+    events::emit(EV_TERM_SEND_TO_COMPOSER);
+}
+
+fn _tail_trim(raw: str, max_bytes: usize) -> text::Text {
+    let trimmed: str = raw.trim();
+    if trimmed.count() <= max_bytes {
+        return text::from_str(trimmed);
+    }
+    let start: usize = trimmed.count() -% max_bytes;
+    if let option::Option::Some(sl) = trimmed.slice(from: start, to: trimmed.count()) {
+        return "… (truncated)\n${sl}";
+    }
+    return text::from_str(trimmed);
+}
+
+fn format_terminal_prompt(cmd: str, raw_output: str, exit_code: i32, is_error: bool) -> text::Text {
+    let out: text::Text = _tail_trim(raw_output, 3200 as usize);
+    let clean_cmd: str = cmd.trim();
+    var buf: text::Text = if is_error {
+        "Fix this terminal failure (exit code ${exit_code}):\n"
+    } else {
+        text::from_str("Terminal output:\n")
+    };
+    if !clean_cmd.is_empty() {
+        let _ = buf.append("Command: `${clean_cmd}`\n");
+    }
+    if !out.is_empty() {
+        let _ = buf.append("```\n${out.view()}\n```\n");
+    }
+    if !is_error {
+        let _ = buf.append("\n");
+    }
+    return buf;
+}
 
 fn shell_single_quote(s: str) -> text::Text {
     var out: text::Text = text::from_str("'");
@@ -62,6 +114,9 @@ struct TerminalPane {
     widgets: vec::Vec[terminal::Widget],
     mode_shell: bool,
     last_cwd: text::Text,
+    last_failed_code: i32,
+    last_failed_cmd: text::Text,
+    last_failed_out: text::Text,
     mounted: bool,
 }
 
@@ -71,6 +126,9 @@ impl TerminalPane {
             widgets: vec::new::[terminal::Widget](),
             mode_shell: ui_state::terminal_mode_shell(),
             last_cwd: text::from_str(""),
+            last_failed_code: 0 as i32,
+            last_failed_cmd: text::from_str(""),
+            last_failed_out: text::from_str(""),
             mounted: false,
         };
     }
@@ -113,6 +171,23 @@ impl TerminalPane {
                 spacer().grow(1.0f64)
 
                 hstack(key: "term:shell_actions") {
+                    text_button("Fix error", key: "term:fix_error",
+                    font_size: 11.0f64,
+                    font_weight: vocab::FontWeight::Semibold,
+                    text_color: style::danger(),
+                    bordered: false,
+                    corner_radius: vocab::Corners::all(6.0f64),
+                    on_click: this.on_fix_error)
+                        .padding_edge(flex::Edge::Horizontal, 7.0f64)
+                        .padding_edge(flex::Edge::Vertical, 3.0f64)
+                        .set_background_color(style::danger_wash())
+                        .set_tooltip("Send failed command and output to Grok")
+                        .shrink(0.0f64)
+                    style::circle_icon(icons::auto_awesome, "term:ask_grok",
+                    title: "Send terminal output to Grok",
+                    size: 22.0f64, icon_size: 13.5f64,
+                    color: style::lime_text(),
+                    on_click: this.on_ask_grok)
                     text_button("^C", key: "term:interrupt",
                     font_size: 11.0f64,
                     font_weight: vocab::FontWeight::Medium,
@@ -197,6 +272,9 @@ impl TerminalPane {
 
     fn arm(ref this) {
         this.mounted = true;
+        if let option::Option::Some(wp) = this.widgets.at_ptr(0 as usize) {
+            (*wp).on_command_end(this.on_cmd_end);
+        }
         this._sync_ui();
     }
 
@@ -227,8 +305,71 @@ impl TerminalPane {
         style::show("term:log_box", !on_shell);
         style::show("term:shell_actions", on_shell && this.widgets.count() > (0 as usize));
 
+        let has_err: bool = on_shell && this.last_failed_code != (0 as i32);
+        if has_err {
+            let lbl: text::Text = "Fix (exit ${this.last_failed_code})";
+            if let option::Option::Some(tb) = text_button::find("term:fix_error") {
+                let _tb: text_button::TextButton = tb.set_title(lbl.view());
+            }
+        }
+        style::show("term:fix_error", has_err);
+
         let badge: text::Text = _dir_badge(this.last_cwd.view());
         style::set_label("term:cwd_badge", badge.view());
+    }
+
+    fn on_cmd_end(ref this) {
+        guard let option::Option::Some(wp) = this.widgets.at_ptr(0 as usize) else { return; };
+        let code_opt: option::Option[i32] = (*wp).exit_code();
+        match code_opt {
+            option::Option::Some(code) => {
+                if code != (0 as i32) {
+                    this.last_failed_code = code;
+                    this.last_failed_cmd = (*wp).command_line();
+                    let cmd_out: text::Text = (*wp).output();
+                    if !cmd_out.view().trim().is_empty() {
+                        this.last_failed_out = cmd_out;
+                    } else {
+                        this.last_failed_out = (*wp).text();
+                    }
+                } else {
+                    this.last_failed_code = 0 as i32;
+                }
+            }
+            option::Option::None => {
+                this.last_failed_code = 0 as i32;
+            }
+        }
+        this._sync_ui();
+    }
+
+    fn on_fix_error(ref this, _sender: *u8) {
+        if this.last_failed_code == (0 as i32) { return; }
+        let msg: text::Text = format_terminal_prompt(
+            this.last_failed_cmd.view(),
+            this.last_failed_out.view(),
+            this.last_failed_code,
+            true,
+        );
+        this.last_failed_code = 0 as i32;
+        this._sync_ui();
+        _emit_term_to_composer(msg.view());
+    }
+
+    fn on_ask_grok(ref this, _sender: *u8) -> bool {
+        guard let option::Option::Some(wp) = this.widgets.at_ptr(0 as usize) else { return true; };
+        let cmd: text::Text = (*wp).command_line();
+        var out: text::Text = (*wp).output();
+        if out.view().trim().is_empty() {
+            out = (*wp).text();
+        }
+        let code: i32 = match (*wp).exit_code() {
+            option::Option::Some(c) => c,
+            option::Option::None => 0 as i32,
+        };
+        let msg: text::Text = format_terminal_prompt(cmd.view(), out.view(), code, code != (0 as i32));
+        _emit_term_to_composer(msg.view());
+        return true;
     }
 
     fn _cd_to(ref this, target_cwd: str) {
@@ -315,4 +456,9 @@ fn shell_single_quote_escapes_apostrophes_and_metacharacters() {
     assert shell_single_quote("/Users/alice/my repo").equals("'/Users/alice/my repo'");
     assert shell_single_quote("it's $(rm -rf /)").equals("'it'\\''s $(rm -rf /)'");
     assert shell_single_quote("").equals("''");
+
+    let err_p: text::Text = format_terminal_prompt("cpc build", "error[E0305]: cannot assign", 1 as i32, true);
+    assert err_p.contains("exit code 1");
+    assert err_p.contains("cpc build");
+    assert err_p.contains("E0305");
 }

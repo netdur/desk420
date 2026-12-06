@@ -15,6 +15,7 @@ import "stdlib/fs" as fs;
 import "stdlib/option" as option;
 import "stdlib/result" as result;
 import "stdlib/text" as text;
+import "stdlib/time" as time;
 import "stdlib/vec" as vec;
 
 import "../acp/types" as types;
@@ -53,6 +54,7 @@ enum BlockKind {
     AgentThought,
     ToolCall,
     Permission,
+    TurnMetrics,
     Unknown,
 }
 
@@ -68,6 +70,7 @@ enum Block {
     AgentThought(text::Text),
     ToolCall(ToolBlock),
     Permission(PermissionBlock),
+    TurnMetrics(text::Text),
     Unknown(text::Text, text::Text),
 }
 
@@ -142,6 +145,7 @@ impl Block {
             Block::AgentThought(_t) => BlockKind::AgentThought,
             Block::ToolCall(_tb) => BlockKind::ToolCall,
             Block::Permission(_pb) => BlockKind::Permission,
+            Block::TurnMetrics(_m) => BlockKind::TurnMetrics,
             Block::Unknown(_k, _r) => BlockKind::Unknown,
         };
     }
@@ -153,6 +157,7 @@ impl Block {
             Block::AgentThought(t) => t.clone(),
             Block::ToolCall(tb) => if tb.title.is_empty() { text::from_str("Working…") } else { tb.title.clone() },
             Block::Permission(pb) => if pb.title.is_empty() { text::from_str("Permission requested") } else { pb.title.clone() },
+            Block::TurnMetrics(m) => m.clone(),
             Block::Unknown(k, _r) => k.clone(),
         };
     }
@@ -285,6 +290,10 @@ struct SessionState {
     input_tokens: i64,
     model_id: text::Text,
     unread: bool,
+    turn_start_ms: i64,
+    turn_first_token_ms: i64,
+    turn_tools: i64,
+    turn_edits: i64,
 }
 
 impl SessionState {
@@ -304,6 +313,10 @@ impl SessionState {
             input_tokens: 0 as i64,
             model_id: text::from_str(""),
             unread: false,
+            turn_start_ms: 0 as i64,
+            turn_first_token_ms: 0 as i64,
+            turn_tools: 0 as i64,
+            turn_edits: 0 as i64,
         };
     }
 
@@ -688,6 +701,10 @@ impl ConversationStore {
         if let option::Option::Some(sp) = this.sessions.at_ptr(idx) {
             (*sp).turn_state = TurnState::Running;
             (*sp).load_state = SessionLoadState::Loaded;
+            (*sp).turn_start_ms = time::now_millis();
+            (*sp).turn_first_token_ms = 0 as i64;
+            (*sp).turn_tools = 0 as i64;
+            (*sp).turn_edits = 0 as i64;
             if user_text != "" {
                 bidx = (*sp).blocks.count();
                 let _ = (*sp).blocks.append(Block::UserText(text::from_str(user_text)));
@@ -709,6 +726,8 @@ impl ConversationStore {
 
     fn apply_prompt_result(ref this, session_id: str, res: types::PromptResult) {
         let idx: usize = this.ensure_session(session_id);
+        var appended_metrics: bool = false;
+        var metrics_idx: usize = 0 as usize;
         if let option::Option::Some(sp) = this.sessions.at_ptr(idx) {
             (*sp).turn_state = TurnState::Idle;
             (*sp).last_stop_reason = option::Option[types::StopReason]::Some(res.stop_reason.clone());
@@ -721,6 +740,38 @@ impl ConversationStore {
             if !res.model_id.is_empty() {
                 (*sp).model_id = res.model_id.clone();
             }
+            if (*sp).turn_start_ms > (0 as i64) && !res.stop_reason.is_cancelled() {
+                let now_ms: i64 = time::now_millis();
+                let elapsed_ms: i64 = if now_ms > (*sp).turn_start_ms { now_ms -% (*sp).turn_start_ms } else { 1 as i64 };
+                let ttft_ms: i64 = if (*sp).turn_first_token_ms > (*sp).turn_start_ms {
+                    (*sp).turn_first_token_ms -% (*sp).turn_start_ms
+                } else {
+                    0 as i64
+                };
+                let m_txt: text::Text = format_turn_metrics(
+                    ttft_ms,
+                    elapsed_ms,
+                    (*sp).turn_tools,
+                    (*sp).turn_edits,
+                    (*sp).model_id.view(),
+                );
+                if !m_txt.is_empty() {
+                    metrics_idx = (*sp).blocks.count();
+                    let _ = (*sp).blocks.append(Block::TurnMetrics(m_txt));
+                    appended_metrics = true;
+                }
+            }
+            (*sp).turn_start_ms = 0 as i64;
+            (*sp).turn_first_token_ms = 0 as i64;
+            (*sp).turn_tools = 0 as i64;
+            (*sp).turn_edits = 0 as i64;
+        }
+        if appended_metrics {
+            this._emit(StoreChange {
+                kind: ChangeKind::BlockAppended,
+                session_index: idx,
+                block_index: metrics_idx,
+            });
         }
         this._emit(StoreChange {
             kind: ChangeKind::TurnStateChanged,
@@ -811,6 +862,14 @@ impl ConversationStore {
         var appended_new: bool = false;
         var bidx: usize = 0 as usize;
         if let option::Option::Some(sp) = this.sessions.at_ptr(idx) {
+            let is_agent_stream: bool = match kind {
+                _TextChunkKind::Agent => true,
+                _TextChunkKind::Thought => true,
+                _TextChunkKind::User => false,
+            };
+            if is_agent_stream && (*sp).turn_start_ms > (0 as i64) && (*sp).turn_first_token_ms == (0 as i64) {
+                (*sp).turn_first_token_ms = time::now_millis();
+            }
             let n: usize = (*sp).blocks.count();
             var merged: bool = false;
             if n > (0 as usize) {
@@ -928,6 +987,16 @@ impl ConversationStore {
                         tool_not_run: info.tool_not_run.clone(),
                         family: info.family.clone(),
                     }));
+                    if (*sp).turn_start_ms > (0 as i64) {
+                        (*sp).turn_tools = (*sp).turn_tools +% (1 as i64);
+                        let is_edit: bool = match info.kind {
+                            types::ToolKind::Edit => true,
+                            _ => !info.diff_path.is_empty(),
+                        };
+                        if is_edit {
+                            (*sp).turn_edits = (*sp).turn_edits +% (1 as i64);
+                        }
+                    }
                     appended_new = true;
                 }
             }
@@ -1610,6 +1679,45 @@ fn batch_emits_notification_for_every_modified_session() {
     assert _BATCH_TEST_MASK == (3 as u64);
 }
 
+fn _format_ms_short(ms: i64) -> text::Text {
+    if ms < (1000 as i64) {
+        return "${ms}ms";
+    }
+    let tenths: i64 = (ms +% (50 as i64)) / (100 as i64);
+    let secs: i64 = tenths / (10 as i64);
+    let frac: i64 = tenths % (10 as i64);
+    return "${secs}.${frac}s";
+}
+
+fn format_turn_metrics(ttft_ms: i64, elapsed_ms: i64, tools: i64, edits: i64, model_id: str) -> text::Text {
+    var out: text::Text = text::new();
+    if ttft_ms > (0 as i64) {
+        let t_str: text::Text = _format_ms_short(ttft_ms);
+        let _ = out.append("TTFT ${t_str.view()}");
+    }
+    if elapsed_ms > (0 as i64) {
+        let e_str: text::Text = _format_ms_short(elapsed_ms);
+        if !out.is_empty() { let _ = out.append(" · "); }
+        let _ = out.append("${e_str.view()} total");
+    }
+    if tools > (0 as i64) {
+        if !out.is_empty() { let _ = out.append(" · "); }
+        let noun: str = if tools == (1 as i64) { "tool" } else { "tools" };
+        let _ = out.append("${tools} ${noun}");
+    }
+    if edits > (0 as i64) {
+        if !out.is_empty() { let _ = out.append(" · "); }
+        let noun: str = if edits == (1 as i64) { "edit" } else { "edits" };
+        let _ = out.append("${edits} ${noun}");
+    }
+    let m: str = model_id.trim();
+    if !m.is_empty() {
+        if !out.is_empty() { let _ = out.append(" · "); }
+        let _ = out.append(m);
+    }
+    return out;
+}
+
 #[test]
 fn export_markdown_formats_turns_and_title() {
     begin_turn("exp-1", "Show hello");
@@ -1624,4 +1732,7 @@ fn export_markdown_formats_turns_and_title() {
     assert md_out.contains("Show hello");
     assert md_out.contains("## Grok");
     assert md_out.contains("Hello from Grok!");
+
+    let metrics: text::Text = format_turn_metrics(420 as i64, 3180 as i64, 4 as i64, 2 as i64, "grok-code");
+    assert metrics.equals("TTFT 420ms · 3.2s total · 4 tools · 2 edits · grok-code");
 }

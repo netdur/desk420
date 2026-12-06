@@ -76,6 +76,7 @@ enum RowKind {
     OpenUrlChip,
     ThoughtNote,
     QuotaNotice,
+    TurnMetrics,
     StatusNote,
     TopSpacer,
     BottomSpacer,
@@ -242,6 +243,31 @@ fn _on_git_discard_alert(index: i32, _ctx: *u8) {
 
 static _PENDING_REMOVE_WT_LIVE: bool = false;
 static _PENDING_REMOVE_WT: text::Text = #zero::[text::Text]();
+
+static _PENDING_MERGE_WT_LIVE: bool = false;
+static _PENDING_MERGE_WT: text::Text = #zero::[text::Text]();
+
+fn _on_merge_worktree_alert(index: i32, _ctx: *u8) {
+    engine::refocus_main_window();
+    if !_PENDING_MERGE_WT_LIVE { return; }
+    let wt: text::Text = _PENDING_MERGE_WT.clone();
+    _PENDING_MERGE_WT = text::from_str("");
+    _PENDING_MERGE_WT_LIVE = false;
+    if index != (0 as i32) || wt.is_empty() { return; }
+    match worktree::merge_worktree(wt.view(), remove_after: true) {
+        result::Result::Ok(res) => {
+            sessions::remove_project(wt.view());
+            sessions::add_project(res.base_repo.view());
+            sessions::set_selected_project(res.base_repo.view());
+            engine::new_chat(cwd: res.base_repo.view());
+            let body: text::Text = "Merged ${res.merged_branch.view()} into ${res.base_branch.view()} and removed the temporary worktree.";
+            runtime::alert("Worktree merged", body.view(), "OK");
+        }
+        result::Result::Err(err) => {
+            runtime::alert("Could not merge worktree", err.view(), "OK");
+        }
+    }
+}
 
 fn _on_remove_worktree_alert(index: i32, _ctx: *u8) {
     engine::refocus_main_window();
@@ -946,6 +972,8 @@ struct ChatScreen {
     status_sub: events::SignalSubscription[engine::EngineStateEvent],
     tree_sub: events::SignalSubscription[u64],
     browser_tab_sub: events::Subscription,
+    browser_prompt_sub: events::Subscription,
+    term_prompt_sub: events::Subscription,
     slash_sub: events::Subscription,
     paste_img_sub: events::Subscription,
     select_tab_sub: events::Subscription,
@@ -996,6 +1024,8 @@ impl ChatScreen {
             status_sub: events::SignalSubscription[engine::EngineStateEvent]::none(),
             tree_sub: events::SignalSubscription[u64]::none(),
             browser_tab_sub: events::Subscription::none(),
+            browser_prompt_sub: events::Subscription::none(),
+            term_prompt_sub: events::Subscription::none(),
             slash_sub: events::Subscription::none(),
             paste_img_sub: events::Subscription::none(),
             select_tab_sub: events::Subscription::none(),
@@ -1236,6 +1266,13 @@ impl ChatScreen {
                         let _ = out_rows.append(row);
                     }
                 }
+                conversation::BlockKind::TurnMetrics => {
+                    _flush_prose(out_rows, prose_buf, prose_prev_list);
+                    let m_txt: text::Text = conversation::session_block_text_body(sidx, bi);
+                    if !m_txt.is_empty() {
+                        let _ = out_rows.append(_empty_row(RowKind::TurnMetrics, m_txt));
+                    }
+                }
                 conversation::BlockKind::Unknown => {
                     // Ignore internal ACP update kinds ("plan", "usage", etc.) so they don't clutter the transcript.
                     let note: text::Text = conversation::session_block_text_body(sidx, bi);
@@ -1347,6 +1384,7 @@ impl ChatScreen {
                 h + 26.0f64
             }
             RowKind::QuotaNotice => 92.0f64,
+            RowKind::TurnMetrics => 26.0f64,
             RowKind::StatusNote => 30.0f64,
             RowKind::TopSpacer => 18.0f64,
             RowKind::BottomSpacer => 164.0f64,
@@ -1743,6 +1781,25 @@ impl ChatScreen {
                         .padding_edge(flex::Edge::Vertical, 6.0f64)
                 }
             }
+            RowKind::TurnMetrics => @ui {
+                hstack(key: outer_key.view()) {
+                    symbol(icons::bolt, size: 13.0f64, color: style::lime_text())
+                        .shrink(0.0f64)
+                    label(body_txt.view(), key: lbl_key.view(),
+                    font_family: ftheme::MONOSPACE,
+                    font_size: 11.0f64,
+                    font_scales: false,
+                    text_color: style::faint(),
+                    line_break: vocab::LineBreak::TailTruncation,
+                    max_lines: 1 as i64)
+                        .grow(1.0f64)
+                        .shrink(1.0f64)
+                }
+                .align(flex::Align::Center)
+                    .gap(5.0f64)
+                    .padding_edge(flex::Edge::Horizontal, 40.0f64)
+                    .padding_edge(flex::Edge::Vertical, 4.0f64)
+            },
             RowKind::StatusNote => @ui {
                 column(key: outer_key.view()) {
                     label(body_txt.view(), key: lbl_key.view(),
@@ -2115,6 +2172,37 @@ impl ChatScreen {
         services::run_on_main(this._apply_pending_ref);
     }
 
+    fn _append_to_composer(ref this, snippet: str) {
+        if snippet.is_empty() { return; }
+        guard let option::Option::Some(ta) = text_area::find("chat:composer") else { return; };
+        let cur: text::Text = text::from_str(ta.text());
+        let next: text::Text = if cur.view().trim().is_empty() {
+            text::from_str(snippet)
+        } else if cur.view().has_suffix("\n") {
+            "${cur.view()}\n${snippet}"
+        } else {
+            "${cur.view()}\n\n${snippet}"
+        };
+        this.composer_has_text = true;
+        let _ta: text_area::TextArea = ta
+            .set_text(next.view())
+            .set_cursor_position(next.count() as i64);
+        if !ta.is_focused() {
+            let _f: text_area::TextArea = ta.focus();
+        }
+        this._resize_composer();
+    }
+
+    fn on_browser_send_to_composer(ref this, _ev: str) {
+        let payload: text::Text = browser_pane::take_composer_payload();
+        this._append_to_composer(payload.view());
+    }
+
+    fn on_term_send_to_composer(ref this, _ev: str) {
+        let payload: text::Text = terminal_pane::take_composer_payload();
+        this._append_to_composer(payload.view());
+    }
+
     fn _open_file_preview(ref this, rel_path: str) {
         let cwd: text::Text = engine::active_cwd();
         if cwd.is_empty() || rel_path == "" { return; }
@@ -2283,6 +2371,7 @@ impl ChatScreen {
         let has_repo_cwd: bool = !cwd.is_empty() && !cwd.contains(".desk420/chats");
         let br: text::Text = engine::git_branch();
         let is_git_repo: bool = has_repo_cwd && !br.is_empty();
+        style::show("preview:git_header", is_git_repo);
         style::show("preview:git_toolbar", is_git_repo);
         style::show("preview:commit_bar", is_git_repo);
         if !has_prev {
@@ -2298,7 +2387,18 @@ impl ChatScreen {
 
         style::set_label("preview:branch_badge", br.view());
         style::show("preview:branch_badge", is_git_repo);
-        style::show("preview:rm_worktree", is_git_repo && worktree::is_worktree_path(cwd.view()));
+        let is_wt: bool = is_git_repo && worktree::is_worktree_path(cwd.view());
+        style::show("preview:merge_worktree", is_wt);
+        style::show("preview:rm_worktree", is_wt);
+        let tot_add: i64 = engine::git_total_added();
+        let tot_rem: i64 = engine::git_total_removed();
+        let has_stat: bool = is_git_repo && (tot_add > (0 as i64) || tot_rem > (0 as i64));
+        if has_stat {
+            style::set_label("preview:stat_add", "+${tot_add}");
+            style::set_label("preview:stat_rem", "-${tot_rem}");
+        }
+        style::show("preview:stat_add", has_stat && tot_add > (0 as i64));
+        style::show("preview:stat_rem", has_stat && tot_rem > (0 as i64));
 
         let filter_p: text::Text = engine::git_filter_path();
         if !filter_p.is_empty() {
@@ -2343,6 +2443,8 @@ impl ChatScreen {
         let p: text::Text = (*fp).path.clone();
         let is_staged: bool = (*fp).staged;
         let is_unstaged: bool = (*fp).unstaged;
+        let n_add: i64 = (*fp).added;
+        let n_rem: i64 = (*fp).removed;
         let st_col: vocab::Color = if st.equals("D") {
             style::danger()
         } else if st.equals("A") || st.equals("?") {
@@ -2351,9 +2453,12 @@ impl ChatScreen {
             style::lime_text()
         };
         let pick_key: text::Text = "preview:gf_pick:${index}";
+        let ask_key: text::Text = "preview:gf_ask:${index}";
         let toggle_key: text::Text = "preview:gf_tog:${index}";
         let disc_key: text::Text = "preview:gf_disc:${index}";
         let tog_lbl: str = if is_staged && !is_unstaged { "Unstage" } else { "Stage" };
+        let add_txt: text::Text = "+${n_add}";
+        let rem_txt: text::Text = "-${n_rem}";
         return @ui {
             hstack(key: outer_key.view()) {
                 hstack(key: pick_key.view()) {
@@ -2384,6 +2489,29 @@ impl ChatScreen {
                     .gap(4.0f64)
                     .gesture(on_click: this.on_git_file_pick)
 
+                if n_add > (0 as i64) {
+                    label(add_txt.view(),
+                    font_family: ftheme::MONOSPACE,
+                    font_size: 10.5f64,
+                    font_weight: vocab::FontWeight::Semibold,
+                    text_color: style::ok_green())
+                        .shrink(0.0f64)
+                }
+                if n_rem > (0 as i64) {
+                    label(rem_txt.view(),
+                    font_family: ftheme::MONOSPACE,
+                    font_size: 10.5f64,
+                    font_weight: vocab::FontWeight::Semibold,
+                    text_color: style::danger())
+                        .shrink(0.0f64)
+                }
+
+                style::circle_icon(icons::auto_awesome, ask_key.view(),
+                title: "Ask Grok about this file",
+                size: 20.0f64, icon_size: 12.0f64,
+                color: style::lime_text(),
+                on_click: this.on_git_file_ask_grok)
+
                 text_button(tog_lbl, key: toggle_key.view(),
                 font_size: 10.5f64,
                 font_weight: vocab::FontWeight::Medium,
@@ -2412,6 +2540,43 @@ impl ChatScreen {
         guard let option::Option::Some(fp) = this.git_file_rows.at_ptr(idx) else { return false; };
         engine::git_set_filter_file((*fp).path.view());
         return true;
+    }
+
+    fn on_git_file_ask_grok(ref this, sender: *u8) -> bool {
+        guard let option::Option::Some(idx) = component::item_index_of(sender) else { return false; };
+        guard let option::Option::Some(fp) = this.git_file_rows.at_ptr(idx) else { return false; };
+        let rel: text::Text = (*fp).path.clone();
+        this._insert_composer_ref(rel.view(), false);
+        return true;
+    }
+
+    fn on_git_review(ref this, _sender: *u8) {
+        if !engine::active_session_id().is_empty() {
+            engine::send_prompt("/review");
+        }
+    }
+
+    fn on_git_suggest_commit(ref this, _sender: *u8) -> bool {
+        let msg: text::Text = engine::git_suggested_commit_message();
+        if msg.is_empty() { return true; }
+        if let option::Option::Some(tf) = text_field::find("preview:commit_msg") {
+            let _tf: text_field::TextField = tf.set_text(msg.view());
+        }
+        return true;
+    }
+
+    fn on_merge_worktree(ref this, _sender: *u8) {
+        let cwd: text::Text = engine::active_cwd();
+        if !worktree::is_worktree_path(cwd.view()) { return; }
+        _PENDING_MERGE_WT = cwd.clone();
+        _PENDING_MERGE_WT_LIVE = true;
+        runtime::alert(
+            "Merge worktree into base branch?",
+            "Commits any uncommitted changes in this worktree, merges its branch into your main repository, and cleans up the worktree.",
+            "Merge & Clean Up",
+            secondary: "Cancel",
+            on_answer: _on_merge_worktree_alert,
+        );
     }
 
     fn on_git_file_clear_filter(ref this, _sender: *u8) {
@@ -3521,16 +3686,66 @@ impl ChatScreen: component::Component {
                         .shrink(1.0f64)
 
                     column(key: "conv:pane:preview") {
-                        hstack(key: "preview:git_toolbar") {
+                        hstack(key: "preview:git_header") {
                             label("", key: "preview:branch_badge",
                             font_family: ftheme::MONOSPACE,
-                            font_size: 11.0f64,
+                            font_size: 11.5f64,
                             font_weight: vocab::FontWeight::Semibold,
                             text_color: style::lime_text(),
                             line_break: vocab::LineBreak::TailTruncation,
                             max_lines: 1 as i64)
-                                .max_width(96.0f64)
                                 .shrink(1.0f64)
+                                .min_width(0.0f64)
+                            label("", key: "preview:stat_add",
+                            font_family: ftheme::MONOSPACE,
+                            font_size: 11.0f64,
+                            font_weight: vocab::FontWeight::Semibold,
+                            text_color: style::ok_green())
+                                .shrink(0.0f64)
+                            label("", key: "preview:stat_rem",
+                            font_family: ftheme::MONOSPACE,
+                            font_size: 11.0f64,
+                            font_weight: vocab::FontWeight::Semibold,
+                            text_color: style::danger())
+                                .shrink(0.0f64)
+                            spacer().grow(1.0f64)
+                            text_button("Merge WT", key: "preview:merge_worktree",
+                            font_size: 11.0f64,
+                            font_weight: vocab::FontWeight::Semibold,
+                            text_color: style::on_lime(),
+                            bordered: false,
+                            corner_radius: vocab::Corners::all(6.0f64),
+                            on_click: this.on_merge_worktree)
+                                .padding_edge(flex::Edge::Horizontal, 7.0f64)
+                                .padding_edge(flex::Edge::Vertical, 4.0f64)
+                                .set_background_color(style::lime())
+                                .set_tooltip("Merge this worktree into your base branch and clean up")
+                                .shrink(0.0f64)
+                            text_button("Drop WT", key: "preview:rm_worktree",
+                            font_size: 11.0f64,
+                            font_weight: vocab::FontWeight::Medium,
+                            text_color: style::danger(),
+                            bordered: false,
+                            corner_radius: vocab::Corners::all(6.0f64),
+                            on_click: this.on_remove_worktree)
+                                .padding_edge(flex::Edge::Horizontal, 7.0f64)
+                                .padding_edge(flex::Edge::Vertical, 4.0f64)
+                                .set_background_color(style::danger_wash())
+                                .shrink(0.0f64)
+                            style::circle_icon(icons::refresh, "preview:refresh",
+                            title: "Refresh git diff",
+                            size: 24.0f64, icon_size: 15.0f64,
+                            color: style::muted(),
+                            on_click: this.on_git_refresh)
+                        }
+                        .align(flex::Align::Center)
+                            .gap(6.0f64)
+                            .padding_edge(flex::Edge::Horizontal, 12.0f64)
+                            .padding_edge(flex::Edge::Top, 8.0f64)
+                            .padding_edge(flex::Edge::Bottom, 4.0f64)
+                            .shrink(0.0f64)
+
+                        hstack(key: "preview:git_toolbar") {
                             text_button("Stage all", key: "preview:stage_all",
                             font_size: 11.0f64,
                             font_weight: vocab::FontWeight::Medium,
@@ -3541,6 +3756,18 @@ impl ChatScreen: component::Component {
                                 .padding_edge(flex::Edge::Horizontal, 7.0f64)
                                 .padding_edge(flex::Edge::Vertical, 4.0f64)
                                 .set_background_color(style::chip())
+                                .shrink(0.0f64)
+                            text_button("Review", key: "preview:review",
+                            font_size: 11.0f64,
+                            font_weight: vocab::FontWeight::Medium,
+                            text_color: style::lime_text(),
+                            bordered: false,
+                            corner_radius: vocab::Corners::all(6.0f64),
+                            on_click: this.on_git_review)
+                                .padding_edge(flex::Edge::Horizontal, 7.0f64)
+                                .padding_edge(flex::Edge::Vertical, 4.0f64)
+                                .set_background_color(style::lime_wash())
+                                .set_tooltip("Run /review on current changes")
                                 .shrink(0.0f64)
                             text_button("Discard", key: "preview:discard_all",
                             font_size: 11.0f64,
@@ -3575,28 +3802,13 @@ impl ChatScreen: component::Component {
                                 .padding_edge(flex::Edge::Vertical, 4.0f64)
                                 .set_background_color(style::chip())
                                 .shrink(0.0f64)
-                            text_button("Drop WT", key: "preview:rm_worktree",
-                            font_size: 11.0f64,
-                            font_weight: vocab::FontWeight::Medium,
-                            text_color: style::danger(),
-                            bordered: false,
-                            corner_radius: vocab::Corners::all(6.0f64),
-                            on_click: this.on_remove_worktree)
-                                .padding_edge(flex::Edge::Horizontal, 7.0f64)
-                                .padding_edge(flex::Edge::Vertical, 4.0f64)
-                                .set_background_color(style::danger_wash())
-                                .shrink(0.0f64)
                             spacer().grow(1.0f64)
-                            style::circle_icon(icons::refresh, "preview:refresh",
-                            title: "Refresh git diff",
-                            size: 24.0f64, icon_size: 15.0f64,
-                            color: style::muted(),
-                            on_click: this.on_git_refresh)
                         }
                         .align(flex::Align::Center)
                             .gap(6.0f64)
                             .padding_edge(flex::Edge::Horizontal, 12.0f64)
-                            .padding_edge(flex::Edge::Vertical, 8.0f64)
+                            .padding_edge(flex::Edge::Top, 2.0f64)
+                            .padding_edge(flex::Edge::Bottom, 8.0f64)
                             .shrink(0.0f64)
 
                         hstack(key: "preview:commit_bar") {
@@ -3607,6 +3819,12 @@ impl ChatScreen: component::Component {
                                 .grow(1.0f64)
                                 .shrink(1.0f64)
                                 .height(26.0f64)
+                            style::circle_icon(icons::auto_awesome, "preview:suggest_commit",
+                            title: "Suggest commit message from diff",
+                            size: 26.0f64, icon_size: 14.5f64,
+                            color: style::lime_text(),
+                            bg: style::lime_wash(),
+                            on_click: this.on_git_suggest_commit)
                             text_button("Commit", key: "preview:commit_btn",
                             font_size: 11.5f64,
                             font_weight: vocab::FontWeight::Semibold,
@@ -3732,6 +3950,8 @@ impl ChatScreen: component::Lifecycle {
         this.status_sub = engine::watch_status(this.on_status_changed);
         this.tree_sub = _watch_tree_job(this.on_file_tree_loaded);
         this.browser_tab_sub = events::on(browser_pane::EV_SHOW_BROWSER_TAB, this.on_show_browser_tab);
+        this.browser_prompt_sub = events::on(browser_pane::EV_BROWSER_SEND_TO_COMPOSER, this.on_browser_send_to_composer);
+        this.term_prompt_sub = events::on(terminal_pane::EV_TERM_SEND_TO_COMPOSER, this.on_term_send_to_composer);
         this.slash_sub = events::on(EV_CHAT_SLASH, this.on_slash_event);
         this.paste_img_sub = events::on(EV_CHAT_PASTE_IMAGE, this.on_paste_image_event);
         this.select_tab_sub = events::on(EV_CHAT_SELECT_TAB, this.on_select_tab_event);

@@ -19,19 +19,24 @@ import "facet/icons" as icons;
 import "facet/list" as m_list;
 import "facet/mount" as mount;
 import "facet/popup" as m_popup;
+import "facet/services" as services;
 import "facet/split" as m_split;
 import "facet/text_area" as text_area;
+import "facet/text_button" as text_button;
 import "facet/theme" as ftheme;
 import "facet/vocabulary" as vocab;
 import "facet_runtime/runtime" as runtime;
 import "flex_layout/flex_layout" as flex;
 import "stdlib/option" as option;
+import "stdlib/process" as process;
+import "stdlib/result" as result;
 import "stdlib/text" as text;
 import "stdlib/vec" as vec;
 
 import "../acp/types" as types;
 import "../acp/wire" as wire;
 import "../engine/runtime" as engine;
+import "../engine/worktree" as worktree;
 import "../store/account" as account;
 import "../store/conversation" as conversation;
 import "../store/prefs" as prefs;
@@ -68,6 +73,70 @@ struct ProjectItem {
 
 const EV_HOME_SLASH: str = "desk420.home.slash";
 const EV_HOME_PASTE_IMAGE: str = "desk420.home.paste_image";
+const EV_HOME_COMPARE_ON: str = "desk420.home.compare_on";
+
+fn format_rss_kb(kb: i64) -> text::Text {
+    if kb <= (0 as i64) { return text::from_str("Native AppKit"); }
+    let mb: i64 = (kb +% (512 as i64)) / (1024 as i64);
+    if mb <= (0 as i64) { return text::from_str("<1 MB · Native"); }
+    return "${mb} MB · Native";
+}
+
+struct _FootprintJob {
+    staged_label: text::Text,
+    label: text::Text,
+    changes: events::Signal[u64],
+    epoch: u64,
+    _live: u64,
+}
+
+static _FP_JOB: _FootprintJob = #zero::[_FootprintJob]();
+
+impl _FootprintJob: services::Job {
+    fn run(ref this) {
+        let pid: i32 = process::current_id();
+        var argv: vec::Vec[text::Text] = vec::new::[text::Text]();
+        let _ = argv.append(text::from_str("/bin/ps"));
+        let _ = argv.append(text::from_str("-o"));
+        let _ = argv.append(text::from_str("rss="));
+        let _ = argv.append(text::from_str("-p"));
+        let _ = argv.append("${pid}");
+        let out: process::Output = process::capture(argv);
+        var kb: i64 = 0 as i64;
+        if out.code == (0 as i32) {
+            if let option::Option::Some(v) = out.stdout.view().trim().to_i64() {
+                kb = v;
+            }
+        }
+        this.staged_label = format_rss_kb(kb);
+    }
+
+    fn apply(ref this) {
+        this.label = this.staged_label.clone();
+        this.epoch = this.epoch +% (1 as u64);
+        this.changes.emit(this.epoch);
+    }
+}
+
+fn _ensure_fp_job() {
+    if _FP_JOB._live == (0 as u64) {
+        _FP_JOB.staged_label = text::from_str("");
+        _FP_JOB.label = text::from_str("Native AppKit");
+        _FP_JOB.changes = events::Signal[u64]::new();
+        _FP_JOB.epoch = 0 as u64;
+        _FP_JOB._live = 1 as u64;
+    }
+}
+
+fn _watch_fp_job(f: fn(u64, *u8), ctx: *u8 = 0 as *u8) -> events::SignalSubscription[u64] {
+    _ensure_fp_job();
+    return _FP_JOB.changes.on(f, ctx: ctx);
+}
+
+fn _kick_fp_job() {
+    _ensure_fp_job();
+    let _ = services::run_job::[_FootprintJob](_FP_JOB);
+}
 
 fn _option_of_kind(opts: vec::Vec[types::PermissionOption], allow: bool) -> text::Text {
     var i: usize = 0 as usize;
@@ -95,11 +164,14 @@ struct HomeView {
     popup: composer_popup::ComposerPopup,
     panel: panels::TrailingPanel,
     composer_has_text: bool,
+    compare_2x: bool,
     sessions_sub: events::SignalSubscription[sessions::SessionsChange],
     status_sub: events::SignalSubscription[engine::EngineStateEvent],
     account_sub: events::SignalSubscription[account::AccountChange],
+    fp_sub: events::SignalSubscription[u64],
     slash_sub: events::Subscription,
     paste_img_sub: events::Subscription,
+    compare_sub: events::Subscription,
 }
 
 impl HomeView {
@@ -114,11 +186,14 @@ impl HomeView {
             popup: composer_popup::ComposerPopup::new("home", "home:composer", stage_key: "home:center"),
             panel: panels::TrailingPanel::new("home:split", 320.0f64),
             composer_has_text: false,
+            compare_2x: false,
             sessions_sub: events::SignalSubscription[sessions::SessionsChange]::none(),
             status_sub: events::SignalSubscription[engine::EngineStateEvent]::none(),
             account_sub: events::SignalSubscription[account::AccountChange]::none(),
+            fp_sub: events::SignalSubscription[u64]::none(),
             slash_sub: events::Subscription::none(),
             paste_img_sub: events::Subscription::none(),
+            compare_sub: events::Subscription::none(),
         };
     }
 
@@ -265,6 +340,44 @@ impl HomeView {
         let conn: text::Text = "${plan.view()} via Grok CLI (ACP)";
         style::set_label("home:connection", conn.view());
         style::set_label("home:approvals", pickers::mode_name(engine::approval_mode()));
+        _ensure_fp_job();
+        style::set_label("home:memory", _FP_JOB.label.view());
+        let mcp: text::Text = engine::mcp_servers_summary();
+        let mcp_lbl: str = if mcp.is_empty() { "desk420-browser + ACI" } else { "desk420-browser + ACI + custom" };
+        style::set_label("home:mcp", mcp_lbl);
+    }
+
+    fn on_footprint_loaded(ref this, _gen: u64) {
+        _ensure_fp_job();
+        style::set_label("home:memory", _FP_JOB.label.view());
+    }
+
+    fn _sync_compare_ui(ref this) {
+        let on: bool = this.compare_2x;
+        if let option::Option::Some(tb) = text_button::find("home:compare_btn") {
+            let _tb: text_button::TextButton = tb
+                .set_title(if on { "2× WT ✓" } else { "2× WT" })
+                .set_text_color(if on { style::lime_text() } else { style::muted() });
+        }
+        if let option::Option::Some(n) = mount::find("home:compare_btn") {
+            core::set_background_color(n, if on { style::lime_wash() } else { style::chip() });
+        }
+        if let option::Option::Some(sb) = text_button::find("home:start") {
+            let _sb: text_button::TextButton = sb.set_title(if on { "Compare 2×  →" } else { "Start run  →" });
+        }
+    }
+
+    fn on_toggle_compare(ref this, _sender: *u8) {
+        this.compare_2x = !this.compare_2x;
+        this._sync_compare_ui();
+    }
+
+    fn on_compare_on_event(ref this, _ev: str) {
+        this.compare_2x = true;
+        this._sync_compare_ui();
+        if let option::Option::Some(ta) = text_area::find("home:composer") {
+            let _ta: text_area::TextArea = ta.focus();
+        }
     }
 
     fn _sync_usage(ref this) {
@@ -551,15 +664,53 @@ impl HomeView {
         let trimmed: str = raw.view().trim();
         let has_files: bool = this.files.count() > (0 as usize);
         if trimmed.is_empty() && !has_files { return; }
+        let prompt_txt: text::Text = if trimmed.is_empty() {
+            text::from_str("Please inspect the attached files.")
+        } else {
+            text::from_str(trimmed)
+        };
+        if this.compare_2x {
+            let proj: text::Text = sessions::selected_project();
+            guard let option::Option::Some(_repo_root) = worktree::repo_top_level(proj.view()) else {
+                runtime::alert(
+                    "Git repository required",
+                    "Select a git project folder before starting a 2× parallel worktree comparison.",
+                    "OK",
+                );
+                return;
+            };
+            let wt_a_res: result::Result[worktree::WorktreeInfo, text::Text] = worktree::create_worktree(proj.view(), label: "compare-a");
+            guard let result::Result::Ok(wt_a) = wt_a_res else result::Result::Err(err_a) {
+                runtime::alert("Could not create worktree A", err_a.view(), "OK");
+                return;
+            };
+            let wt_b_res: result::Result[worktree::WorktreeInfo, text::Text] = worktree::create_worktree(proj.view(), label: "compare-b");
+            guard let result::Result::Ok(wt_b) = wt_b_res else result::Result::Err(err_b) {
+                let _ = worktree::remove_worktree(wt_a.path.view());
+                runtime::alert("Could not create worktree B", err_b.view(), "OK");
+                return;
+            };
+            this.compare_2x = false;
+            this._sync_compare_ui();
+            this.composer_has_text = false;
+            let _ta: text_area::TextArea = ta.set_text("").set_placeholder(style::COMPOSER_PLACEHOLDER);
+            this.popup.hide();
+            engine::clear_external_link_notice();
+            sessions::add_project(wt_a.path.view());
+            sessions::add_project(wt_b.path.view());
+            sessions::set_selected_project(wt_a.path.view());
+            let atts: vec::Vec[types::Attachment] = if has_files { this.files.take_all() } else { vec::new::[types::Attachment]() };
+            engine::start_parallel_compare(wt_a.path.view(), wt_b.path.view(), prompt_txt.view(), atts);
+            return;
+        }
         this.composer_has_text = false;
         let _ta: text_area::TextArea = ta.set_text("").set_placeholder(style::COMPOSER_PLACEHOLDER);
         this.popup.hide();
         engine::clear_external_link_notice();
         if has_files {
-            let prompt_txt: str = if trimmed.is_empty() { "Please inspect the attached files." } else { trimmed };
-            engine::send_prompt_with_attachments(prompt_txt, this.files.take_all());
+            engine::send_prompt_with_attachments(prompt_txt.view(), this.files.take_all());
         } else {
-            engine::send_prompt(trimmed);
+            engine::send_prompt(prompt_txt.view());
         }
     }
 
@@ -685,6 +836,18 @@ impl HomeView {
                     style::picker_chip("home:model", "Model", on_changed: this.on_model_changed)
                     style::picker_chip("home:effort", "Effort", on_changed: this.on_effort_changed)
                     style::picker_chip("home:mode", "Approvals", on_changed: this.on_mode_changed)
+                    text_button("2× WT", key: "home:compare_btn",
+                    font_size: 12.0f64,
+                    font_weight: vocab::FontWeight::Medium,
+                    text_color: style::muted(),
+                    bordered: false,
+                    corner_radius: vocab::Corners::all(7.0f64),
+                    on_click: this.on_toggle_compare)
+                        .height(26.0f64)
+                        .padding_edge(flex::Edge::Horizontal, 9.0f64)
+                        .set_background_color(style::chip())
+                        .set_tooltip("Run this prompt simultaneously in 2 isolated git worktrees to compare results")
+                        .shrink(0.0f64)
                     spacer().grow(1.0f64)
                     style::primary_button("Start run  →", "home:start", on_click: this.on_start,
                     height: 32.0f64, font_size: 13.5f64)
@@ -822,6 +985,8 @@ impl HomeView: component::Component {
                     this._kv("Version", "home:version", mono: true)
                     this._kv("Connection", "home:connection")
                     this._kv("Approvals", "home:approvals")
+                    this._kv("Footprint", "home:memory", mono: true)
+                    this._kv("MCP", "home:mcp")
 
                     label("Usage", font_size: 17.0f64, font_weight: vocab::FontWeight::Semibold,
                     text_color: style::ink())
@@ -864,8 +1029,10 @@ impl HomeView: component::Lifecycle {
         this.sessions_sub = sessions::watch(this.on_sessions_changed);
         this.status_sub = engine::watch_status(this.on_status_changed);
         this.account_sub = account::watch(this.on_account_changed);
+        this.fp_sub = _watch_fp_job(this.on_footprint_loaded);
         this.slash_sub = events::on(EV_HOME_SLASH, this.on_slash_event);
         this.paste_img_sub = events::on(EV_HOME_PASTE_IMAGE, this.on_paste_image_event);
+        this.compare_sub = events::on(EV_HOME_COMPARE_ON, this.on_compare_on_event);
         if let option::Option::Some(l) = m_list::find("home:needs") {
             let _l: m_list::List = l
                 .set_selection_mode(vocab::SelectionMode::None)
@@ -886,6 +1053,8 @@ impl HomeView: component::Lifecycle {
         this._sync_engine();
         this._sync_usage();
         this._sync_external_prefill();
+        this._sync_compare_ui();
+        _kick_fp_job();
     }
 }
 
@@ -895,4 +1064,15 @@ fn open_slash_commands() {
 
 fn paste_clipboard_image() {
     events::emit(EV_HOME_PASTE_IMAGE);
+}
+
+fn enable_compare_mode() {
+    events::emit(EV_HOME_COMPARE_ON);
+}
+
+#[test]
+fn format_rss_kb_renders_human_footprint() {
+    assert format_rss_kb(0 as i64).equals("Native AppKit");
+    assert format_rss_kb(43008 as i64).equals("42 MB · Native");
+    assert format_rss_kb(200 as i64).equals("<1 MB · Native");
 }

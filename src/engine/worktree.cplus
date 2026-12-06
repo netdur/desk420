@@ -20,6 +20,13 @@ struct WorktreeInfo {
     repo_root: text::Text,
 }
 
+struct MergeResult {
+    base_repo: text::Text,
+    base_branch: text::Text,
+    merged_branch: text::Text,
+    committed_snapshot: bool,
+}
+
 fn _worktrees_root_path() -> text::Text {
     if let option::Option::Some(home) = env::var("HOME") {
         return path::join(base: home.view(), child: ".desk420/worktrees");
@@ -261,6 +268,181 @@ fn remove_worktree_in(wt_path: str, base_root: str) -> result::Result[bool, text
 fn remove_worktree(wt_path: str) -> result::Result[bool, text::Text] {
     let root: text::Text = _worktrees_root_path();
     return remove_worktree_in(wt_path, root.view());
+}
+
+fn current_branch(dir: str) -> option::Option[text::Text] {
+    if dir == "" { return option::Option[text::Text]::None; }
+    var a: vec::Vec[text::Text] = vec::new::[text::Text]();
+    let _ = a.append(text::from_str("rev-parse"));
+    let _ = a.append(text::from_str("--abbrev-ref"));
+    let _ = a.append(text::from_str("HEAD"));
+    let out: process::Output = _git(dir, a);
+    if out.code != (0 as i32) { return option::Option[text::Text]::None; }
+    let br: str = out.stdout.view().trim();
+    if br == "" || br == "HEAD" { return option::Option[text::Text]::None; }
+    return option::Option[text::Text]::Some(text::from_str(br));
+}
+
+fn worktree_base_repo(wt_path: str) -> option::Option[text::Text] {
+    if wt_path == "" { return option::Option[text::Text]::None; }
+    var a: vec::Vec[text::Text] = vec::new::[text::Text]();
+    let _ = a.append(text::from_str("rev-parse"));
+    let _ = a.append(text::from_str("--git-common-dir"));
+    let out: process::Output = _git(wt_path, a);
+    if out.code != (0 as i32) { return option::Option[text::Text]::None; }
+    let gdir: str = out.stdout.view().trim();
+    if gdir == "" { return option::Option[text::Text]::None; }
+    let par: str = path::parent(gdir);
+    if par == "" { return option::Option[text::Text]::None; }
+    if let option::Option::Some(canon) = _canonicalize_path(par) {
+        return option::Option[text::Text]::Some(canon);
+    }
+    return option::Option[text::Text]::Some(text::from_str(par));
+}
+
+fn _is_dirty(dir: str) -> bool {
+    var a: vec::Vec[text::Text] = vec::new::[text::Text]();
+    let _ = a.append(text::from_str("status"));
+    let _ = a.append(text::from_str("--porcelain"));
+    let out: process::Output = _git(dir, a);
+    if out.code != (0 as i32) { return true; }
+    return !out.stdout.view().trim().is_empty();
+}
+
+// Merge an isolated Desk420 worktree back into its main repository's checked-out
+// branch. Auto-commits uncommitted changes in the worktree first, refuses if the
+// main repository is dirty, and aborts cleanly on merge conflicts so neither
+// working tree is ever left in a half-merged state.
+fn merge_worktree_in(wt_path: str, base_root: str, remove_after: bool = true) -> result::Result[MergeResult, text::Text] {
+    guard let option::Option::Some(canon_root) = _canonicalize_path(base_root) else {
+        return result::Result[MergeResult, text::Text]::Err(text::from_str("Refused: worktree root does not exist."));
+    };
+    guard let option::Option::Some(canon_wt) = _canonicalize_path(wt_path) else {
+        return result::Result[MergeResult, text::Text]::Err(text::from_str("Refused: worktree path does not exist."));
+    };
+    if !_is_direct_child_under(canon_wt.view(), canon_root.view()) {
+        return result::Result[MergeResult, text::Text]::Err(text::from_str("Refused: path is not a Desk420 worktree."));
+    }
+    guard let option::Option::Some(wt_branch) = current_branch(canon_wt.view()) else {
+        return result::Result[MergeResult, text::Text]::Err(text::from_str("Worktree is in detached HEAD state — checkout a branch first."));
+    };
+    guard let option::Option::Some(base_repo) = worktree_base_repo(canon_wt.view()) else {
+        return result::Result[MergeResult, text::Text]::Err(text::from_str("Could not locate main repository for this worktree."));
+    };
+    guard let option::Option::Some(base_branch) = current_branch(base_repo.view()) else {
+        return result::Result[MergeResult, text::Text]::Err(text::from_str("Main repository is in detached HEAD state."));
+    };
+    if _is_dirty(base_repo.view()) {
+        return result::Result[MergeResult, text::Text]::Err(text::from_str("Main repository has uncommitted changes — commit or stash them first."));
+    }
+
+    var committed_snapshot: bool = false;
+    if _is_dirty(canon_wt.view()) {
+        var add_a: vec::Vec[text::Text] = vec::new::[text::Text]();
+        let _ = add_a.append(text::from_str("add"));
+        let _ = add_a.append(text::from_str("-A"));
+        let add_out: process::Output = _git(canon_wt.view(), add_a);
+        if add_out.code != (0 as i32) {
+            return result::Result[MergeResult, text::Text]::Err(text::from_str("Failed to stage worktree changes before merge."));
+        }
+        var cm_a: vec::Vec[text::Text] = vec::new::[text::Text]();
+        let _ = cm_a.append(text::from_str("commit"));
+        let _ = cm_a.append(text::from_str("-m"));
+        let snap_msg: text::Text = "Desk420 worktree snapshot (${wt_branch.view()})";
+        let _ = cm_a.append(snap_msg);
+        let cm_out: process::Output = _git(canon_wt.view(), cm_a);
+        if cm_out.code != (0 as i32) {
+            let err_s: str = cm_out.stderr.view().trim();
+            let msg: text::Text = if err_s != "" {
+                text::from_str(err_s)
+            } else {
+                text::from_str("Could not commit worktree changes before merge.")
+            };
+            return result::Result[MergeResult, text::Text]::Err(msg);
+        }
+        committed_snapshot = true;
+    }
+
+    var merge_a: vec::Vec[text::Text] = vec::new::[text::Text]();
+    let _ = merge_a.append(text::from_str("merge"));
+    let _ = merge_a.append(text::from_str("--no-ff"));
+    let _ = merge_a.append(text::from_str("-m"));
+    let merge_msg: text::Text = "Merge ${wt_branch.view()} into ${base_branch.view()}";
+    let _ = merge_a.append(merge_msg);
+    let _ = merge_a.append(wt_branch.clone());
+    let merge_out: process::Output = _git(base_repo.view(), merge_a);
+    if merge_out.code != (0 as i32) {
+        var abort_a: vec::Vec[text::Text] = vec::new::[text::Text]();
+        let _ = abort_a.append(text::from_str("merge"));
+        let _ = abort_a.append(text::from_str("--abort"));
+        let _ = _git(base_repo.view(), abort_a);
+        let raw_err: str = if !merge_out.stderr.view().trim().is_empty() {
+            merge_out.stderr.view().trim()
+        } else {
+            merge_out.stdout.view().trim()
+        };
+        let msg: text::Text = if raw_err != "" {
+            "Merge conflict (aborted cleanly): ${raw_err}"
+        } else {
+            text::from_str("Merge failed and was aborted cleanly.")
+        };
+        return result::Result[MergeResult, text::Text]::Err(msg);
+    }
+
+    if remove_after {
+        let _ = remove_worktree_in(canon_wt.view(), canon_root.view());
+        var del_b: vec::Vec[text::Text] = vec::new::[text::Text]();
+        let _ = del_b.append(text::from_str("branch"));
+        let _ = del_b.append(text::from_str("-d"));
+        let _ = del_b.append(wt_branch.clone());
+        let _ = _git(base_repo.view(), del_b);
+    }
+
+    return result::Result[MergeResult, text::Text]::Ok(MergeResult {
+        base_repo: base_repo,
+        base_branch: base_branch,
+        merged_branch: wt_branch,
+        committed_snapshot: committed_snapshot,
+    });
+}
+
+fn merge_worktree(wt_path: str, remove_after: bool = true) -> result::Result[MergeResult, text::Text] {
+    let root: text::Text = _worktrees_root_path();
+    return merge_worktree_in(wt_path, root.view(), remove_after: remove_after);
+}
+
+#[test]
+fn worktree_merge_to_base_round_trip() {
+    let pid: i32 = process::current_id();
+    let base_repo: text::Text = "/tmp/desk420-wt-merge-repo-${pid}";
+    let wt_root: text::Text = "/tmp/desk420-wt-merge-root-${pid}";
+    let _ = process::run(["/bin/rm", "-rf", base_repo.view(), wt_root.view()]);
+    let _ = fs::create_dir_all(base_repo.view());
+    let _ = process::run(["/usr/bin/git", "-C", base_repo.view(), "init"]);
+    let _ = process::run(["/usr/bin/git", "-C", base_repo.view(), "config", "user.name", "Test"]);
+    let _ = process::run(["/usr/bin/git", "-C", base_repo.view(), "config", "user.email", "test@example.com"]);
+    let _ = fs::write_string("${base_repo.view()}/README.md", "base\n");
+    let _ = process::run(["/usr/bin/git", "-C", base_repo.view(), "add", "."]);
+    let _ = process::run(["/usr/bin/git", "-C", base_repo.view(), "commit", "-m", "init"]);
+
+    match create_worktree_in(base_repo.view(), wt_root.view(), label: "Add Feature") {
+        result::Result::Ok(info) => {
+            let _ = fs::write_string("${info.path.view()}/feature.txt", "hello from worktree\n");
+            match merge_worktree_in(info.path.view(), wt_root.view(), remove_after: true) {
+                result::Result::Ok(res) => {
+                    assert res.committed_snapshot;
+                    assert !fs::exists(info.path.view());
+                    match fs::read_to_string("${base_repo.view()}/feature.txt") {
+                        result::Result::Ok(body) => { assert body.equals("hello from worktree\n"); }
+                        result::Result::Err(_) => { assert false; }
+                    }
+                }
+                result::Result::Err(_) => { assert false; }
+            }
+        }
+        result::Result::Err(_) => { assert false; }
+    }
+    let _ = process::run(["/bin/rm", "-rf", base_repo.view(), wt_root.view()]);
 }
 
 #[test]

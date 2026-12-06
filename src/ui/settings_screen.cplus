@@ -19,12 +19,14 @@ import "facet/text_field" as text_field;
 import "facet/theme" as ftheme;
 import "facet/vocabulary" as vocab;
 import "facet/window_chrome" as window_chrome;
+import "facet_runtime/runtime" as runtime;
 import "flex_layout/flex_layout" as flex;
 import "notifications/notifications" as notifications;
 import "permissions/permissions" as permissions;
 import "stdlib/fs" as fs;
 import "stdlib/option" as option;
 import "stdlib/path" as path;
+import "stdlib/process" as process;
 import "stdlib/text" as text;
 
 import "../agent_consent" as agent_consent;
@@ -222,6 +224,9 @@ impl SettingsScreen {
             let _nb: text_button::TextButton = nb.set_title(btn_txt);
         }
         style::set_label("settings:hotkey_label", quick_ask::hotkey_label());
+        let aci_port: i32 = SettingsScreen::_aci_port();
+        let ep: text::Text = "http://127.0.0.1:${aci_port}/";
+        style::set_label("settings:aci_endpoint", ep.view());
     }
 
     fn on_account_changed(ref this, _ev: account::AccountChange) {
@@ -248,6 +253,20 @@ impl SettingsScreen {
     fn on_mode_changed(ref this, _sender: *u8) {
         guard let option::Option::Some(mp) = m_popup::find("settings:mode") else { return; };
         engine::set_approval_mode(engine::ApprovalMode::from_index(mp.selected_index()));
+    }
+
+    fn _aci_port() -> i32 {
+        let pid: i32 = process::current_id();
+        return (9000 as i32) +% (pid % (1000 as i32));
+    }
+
+    fn on_copy_aci_curl(ref this, _sender: *u8) {
+        let port: i32 = SettingsScreen::_aci_port();
+        let cmd: text::Text = "curl -s -X POST http://127.0.0.1:${port}/ -H 'Content-Type: application/json' -d '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"describe_ui\"}'";
+        let _ok: bool = runtime::copy_text(cmd.view());
+        if let option::Option::Some(btn) = text_button::find("settings:copy_aci") {
+            let _b: text_button::TextButton = btn.set_title("Copied!");
+        }
     }
 
     fn on_agent_access_changed(ref this, _sender: *u8) {
@@ -593,13 +612,44 @@ impl SettingsScreen: component::Component {
                                 .align(flex::Align::Stretch)
                             })
 
-                            _section("AGENT ACCESS", "settings:access_card", _popup_row(
-                                "External MCP access",
-                                "Control whether external agents can inspect or drive Desk420",
-                                "settings:agent_access",
-                                access_items,
-                                this.on_agent_access_changed,
-                            ))
+                            _section("AGENT ACCESS (ACI)", "settings:access_card", @ui {
+                                column {
+                                    _popup_row(
+                                        "External MCP access",
+                                        "Control whether external agents can inspect or drive Desk420's live UI tree",
+                                        "settings:agent_access",
+                                        access_items,
+                                        this.on_agent_access_changed,
+                                    )
+                                    style::rule()
+                                    hstack {
+                                        _setting_copy(
+                                            "Local ACI endpoint",
+                                            "25 JSON-RPC MCP verbs over loopback HTTP for agent inspection & testing",
+                                        )
+                                        label("http://127.0.0.1:9000/", key: "settings:aci_endpoint",
+                                        font_family: ftheme::MONOSPACE,
+                                        font_size: 11.5f64,
+                                        text_color: style::lime_text())
+                                            .shrink(0.0f64)
+                                        text_button("Copy curl", key: "settings:copy_aci",
+                                        font_size: 11.5f64,
+                                        font_weight: vocab::FontWeight::Medium,
+                                        text_color: style::ink(),
+                                        bordered: false,
+                                        corner_radius: vocab::Corners::all(6.0f64),
+                                        on_click: this.on_copy_aci_curl)
+                                            .padding_edge(flex::Edge::Horizontal, 9.0f64)
+                                            .padding_edge(flex::Edge::Vertical, 4.0f64)
+                                            .set_background_color(style::chip())
+                                            .shrink(0.0f64)
+                                    }
+                                    .align(flex::Align::Center)
+                                        .gap(10.0f64)
+                                        .padding(14.0f64)
+                                }
+                                .align(flex::Align::Stretch)
+                            })
 
                             _section("GROK ENGINE", "settings:engine_card", @ui {
                                 column {

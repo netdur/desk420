@@ -2,6 +2,37 @@
 
 All notable changes to Desk420 are documented in this file.
 
+## [0.1.6] - 2026-12-06
+
+### Added
+- **Browser DOM Element Picker & 1-Click Error Capture**:
+  - Crosshair **Pick Element** button in the built-in Browser toolbar highlights any DOM node with a neon Shadow-DOM overlay and sends its CSS selector, tag, dimensions, text, and HTML directly into the chat composer.
+  - Live red **`N errors`** pill automatically counts uncaught runtime exceptions, `console.error` logs, and failed `fetch`/`XHR` requests — one click drops the full error report into the composer for Grok to fix.
+- **Complete Git Worktree Lifecycle & 2× Parallel Compare**:
+  - One-click **Merge WT** button in the Changes toolbar commits any uncommitted worktree snapshot, merges the worktree branch into the base repository (aborting cleanly on conflicts), and removes the temporary worktree & branch.
+  - **`2× WT` Parallel Compare** toggle on Home (and `Compare 2× Worktrees` in the Command Palette) creates two isolated worktrees and launches the same prompt in parallel (`[A]` and `[B]`) so you can compare implementations side by side and merge the winner.
+- **Native PTY Terminal → Grok Loop**:
+  - Shell integration hooks `on_command_end` on the embedded zsh PTY to surface a **`Fix (exit N)`** button whenever a command fails, plus an **Ask Grok** button to send recent terminal output straight to the composer.
+- **Changes Tab Review & Diffstat Upgrades**:
+  - Per-file and total **`+N -M`** diffstat counters via `git diff --numstat` (plus line counts for untracked files).
+  - One-click **Ask Grok** per changed file, toolbar **Review** (`/review`) button, and instant **Suggest Commit Message** generator.
+- **Per-Turn Speed Telemetry & Native Footprint Readout**:
+  - Completed assistant turns display a compact monospace telemetry footer (`TTFT · total time · tools · edits · model`).
+  - Home Engine panel displays live native process memory footprint (`MB · Native`) and active MCP transport summary.
+- **ACI Quick-Copy in Settings**:
+  - Settings → **Agent Access (ACI)** now displays the live loopback ACI endpoint (`http://127.0.0.1:<port>/`) with a 1-click **Copy `curl`** button.
+
+## [0.1.5] - 2026-12-05
+
+### Added
+- **In-page Browser Visual HUD**: Shadow-DOM visual feedback overlay while Grok drives the built-in browser (viewport glow, gliding Grok cursor, target spotlight, click ripple, scanline sweep, frosted status pill, password redaction, and screenshot hide/flash) plus live native banner updates.
+- **Opt-in persistent built-in browser logins & history**: Toolbar toggle, collapsible history drawer (`~/.desk420/browser_history.json`), shared persistent `WKWebsiteDataStore` option, and Settings + Clear data controls.
+- **Top-left New Chat (`⌘N`) button** beside Toggle Sidebar so new runs can be started with the sidebar collapsed.
+
+### Fixed
+- Settings layout overflows, Changes tab non-git gating and toolbar sizing, Sidebar Search/Select toggle & shortcut label, Terminal toolbar shrinking, Quick Ask active-project context, and accessibility labels.
+- C+ v0.1.0 borrow-checker compatibility, module-level static UI jobs, and Mutex/consent drop guards.
+
 ## [0.1.4] - 2026-11-29
 
 ### Security
@@ -17,31 +48,30 @@ All notable changes to Desk420 are documented in this file.
 - **Updater thread safety**: Eliminated off-main static writes in update checks and ensured `_CHECKING` never sticks when no main hop is installed.
 - **CI test coverage**: Added a macOS CI workflow running format checks, type-checking, unit tests, and cask syntax checks on pushes to `main` and pull requests.
 
+## [0.1.3] - 2026-11-26
+
+### Added
+- **Interactive native zsh PTY Terminal** with `Shell` / `Agent log` toggle, `^C`, `Clear`, cwd sync, and Open in Terminal.app.
+- **Adaptive syntax highlighting**, Markdown conversation export (`⌘⇧E`), and clipboard image paste (`⌘⇧V`).
+- **Upgraded Files & Changes tabs**: syntax-highlighted in-app file preview, Open in Editor, Reveal in Finder, git branch badge, per-file Stage/Unstage/Discard/Filter, Push, and GitHub PR compare link.
+- **Isolated Git Worktrees (`⌘⇧N`)** on dedicated branches with cleanup.
+- **Spotlight-style Command Palette (`⌘K`)**, `⌘1`–`⌘5` inspector shortcuts, `⌘⇧Y`/`⌘⇧X` tool approval shortcuts, Settings UI for Preferred Editor / Custom allowlist / `AGENTS.md` / GitHub Releases updater / debug diagnostics export, and persistent UI state (`~/.desk420/ui_state.json`).
+
+## [0.1.2] - 2026-11-26
+
+### Security
+- Security hardening and per-session isolation improvements.
+
 ## [0.1.1] - 2026-11-26
 
 ### Added
-- **Single & bulk conversation/project deletion**:
-  - Hover delete icons on conversations and project folders in the sidebar (matching `style::circle_icon` Material Symbols).
-  - Multi-select mode (`Select` in the Projects header) with checkboxes on folders and conversations, `All`/`None`, and batch deletion—always removing only from Grok/Desk420 and never touching files on disk.
-  - Deleting the last conversation in a saved project offers **Delete & remove project**, **Delete conversation only**, or **Cancel** in one confirmation sheet.
-- **GFM Markdown table rendering** in the chat transcript: parses pipe tables with column alignment (`:---`, `:---:`, `---:`), inline formatting, and empty cells, and renders them as bordered cards with header shading, row dividers, and accurate wrapped height measurement.
-- **Direct `http://`/`https://` navigation** in the isolated built-in browser without per-origin confirmation prompts (while still blocking dangerous schemes and confining `file://` URLs to the active project folder).
+- **Single & bulk conversation/project deletion** with hover delete icons, multi-select mode, and confirmation sheets.
+- **GFM Markdown table rendering** in the chat transcript with column alignment, inline formatting, and wrapped height measurement.
+- **Direct `http://`/`https://` navigation** in the isolated built-in browser.
 
 ### Fixed
-- **100% idle CPU layout loop**: keyed `HomeView` project tile wrappers so multi-column `collection` layout no longer triggers a `touch_all` feedback loop, and filtered `EngineChange` events in `HomeView`, `Sidebar`, `MainScreen`, and `ChatScreen`.
-- **Hover state after sheet dismissal**: cleared stale sidebar hover indices and refocused the main window after closing confirmation sheets so hover controls work immediately without requiring a click.
-- **Multi-line user prompt clipping**: measured wrapped user prompt bubble width and height accurately so multi-line prompts never clip while short prompts stay snug.
+- 100% idle CPU layout loop in `HomeView`, hover state after sheet dismissal, and multi-line user prompt clipping.
 
 ## [0.1.0] - 2026-11-25
 
 Initial public release of Desk420, a native macOS desktop client for Grok written in C+ on `facet`.
-
-### Added
-- Native macOS AppKit UI (`facet`) with System, Light, and Dark appearances.
-- Full Grok CLI ACP stdio client, child-process supervisor, and single background worker engine.
-- Multi-project sidebar with Needs You approval cards, pinned runs, grouped project folders, archive, and search (`⌘K`).
-- Home view with composer, inline approval cards, 2-column project grid (`facet/collection`), and Engine/Usage panel.
-- Virtualized conversation transcript with streaming markdown rendering, code copy, per-message rewind (`Chat & files`, `Chat only`, `Files only`), collapsible ACP plan bar, and async `@` mention / `/` slash command popups & file/image drag-and-drop attachments.
-- Five-tab Conversation inspector: **Run** timeline, lazy background-loaded **Files** tree, isolated multi-tab **Browser** pane with `desk420-browser` loopback HTTP MCP server, **Terminal** output, and **Changes** git diff/stage/discard/commit view.
-- Desktop shell integrations: global Quick Ask HUD (`⌥Space`), menu-bar status item, Dock badge, native macOS notifications, `desk420://` deep links, native `facet/tabs` Settings window, About window, and macOS `.app` / `.dmg` packaging script.
-- Agent-Controlled Interface (ACI) MCP surface with configurable consent policies.

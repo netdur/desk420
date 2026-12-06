@@ -12,6 +12,7 @@ import "facet/facet" as core;
 import "facet/gestures" as gestures;
 import "facet/icons" as icons;
 import "facet/mount" as mount;
+import "facet/services" as services;
 import "facet/symbol" as m_symbol;
 import "facet/text_button" as m_text_button;
 import "facet/text_field" as m_text_field;
@@ -35,7 +36,11 @@ import "../store/prefs" as prefs;
 import "./panels" as panels;
 import "./style" as style;
 
-const CONSOLE_CAPTURE_JS: str = "(function(){if(window.__d420_hooked)return;window.__d420_hooked=true;window.__d420_logs=[];window.__d420_net=[];function push(lvl,args){try{var s=Array.prototype.map.call(args,function(a){if(typeof a==='string')return a;try{return JSON.stringify(a);}catch(e){return String(a);}}).join(' ');window.__d420_logs.push('['+lvl+'] '+s);if(window.__d420_logs.length>200)window.__d420_logs.shift();}catch(e){}}function pushNet(entry){try{window.__d420_net.push(entry);if(window.__d420_net.length>100)window.__d420_net.shift();}catch(e){}}['log','warn','error','info'].forEach(function(m){var orig=console[m];console[m]=function(){push(m,arguments);if(orig)orig.apply(console,arguments);};});window.addEventListener('error',function(e){push('uncaught',[e.message||String(e)]);});window.addEventListener('unhandledrejection',function(e){push('rejection',[e.reason?String(e.reason):'unhandled rejection']);});var origFetch=window.fetch;if(origFetch){window.fetch=function(){var u=arguments[0]&&arguments[0].url?arguments[0].url:String(arguments[0]||'');var m=(arguments[1]&&arguments[1].method)||'GET';var t0=Date.now();return origFetch.apply(this,arguments).then(function(r){var dt=Date.now()-t0;if(!r.ok){push('network',['HTTP '+r.status+' '+u]);pushNet({kind:'fetch',method:m,url:u,status:r.status,ms:dt,failed:true});}else if(dt>=500){pushNet({kind:'fetch',method:m,url:u,status:r.status,ms:dt,slow:true});}return r;},function(err){var dt=Date.now()-t0;push('network',['FAILED '+u+': '+String(err)]);pushNet({kind:'fetch',method:m,url:u,status:0,ms:dt,failed:true,error:String(err)});throw err;});};}if(window.XMLHttpRequest){var xo=XMLHttpRequest.prototype.open;var xs=XMLHttpRequest.prototype.send;XMLHttpRequest.prototype.open=function(m,u){this.__d420_m=m;this.__d420_u=String(u||'');return xo.apply(this,arguments);};XMLHttpRequest.prototype.send=function(){var self=this;var t0=Date.now();self.addEventListener('loadend',function(){var dt=Date.now()-t0;if(self.status===0||self.status>=400){pushNet({kind:'xhr',method:self.__d420_m||'GET',url:self.__d420_u||'',status:self.status,ms:dt,failed:true});}else if(dt>=500){pushNet({kind:'xhr',method:self.__d420_m||'GET',url:self.__d420_u||'',status:self.status,ms:dt,slow:true});}});return xs.apply(this,arguments);};}})();";
+const CONSOLE_CAPTURE_JS: str = "(function(){if(window.__d420_hooked)return;window.__d420_hooked=true;window.__d420_logs=[];window.__d420_net=[];window.__d420_err_count=0;function push(lvl,args){try{var s=Array.prototype.map.call(args,function(a){if(typeof a==='string')return a;try{return JSON.stringify(a);}catch(e){return String(a);}}).join(' ');window.__d420_logs.push('['+lvl+'] '+s);if(lvl==='error'||lvl==='uncaught'||lvl==='rejection'||lvl==='network'){window.__d420_err_count=(window.__d420_err_count||0)+1;}if(window.__d420_logs.length>200)window.__d420_logs.shift();}catch(e){}}function pushNet(entry){try{window.__d420_net.push(entry);if(window.__d420_net.length>100)window.__d420_net.shift();}catch(e){}}['log','warn','error','info'].forEach(function(m){var orig=console[m];console[m]=function(){push(m,arguments);if(orig)orig.apply(console,arguments);};});window.addEventListener('error',function(e){push('uncaught',[e.message||String(e)]);});window.addEventListener('unhandledrejection',function(e){push('rejection',[e.reason?String(e.reason):'unhandled rejection']);});var origFetch=window.fetch;if(origFetch){window.fetch=function(){var u=arguments[0]&&arguments[0].url?arguments[0].url:String(arguments[0]||'');var m=(arguments[1]&&arguments[1].method)||'GET';var t0=Date.now();return origFetch.apply(this,arguments).then(function(r){var dt=Date.now()-t0;if(!r.ok){push('network',['HTTP '+r.status+' '+m+' '+u]);pushNet({kind:'fetch',method:m,url:u,status:r.status,ms:dt,failed:true});}else if(dt>=500){pushNet({kind:'fetch',method:m,url:u,status:r.status,ms:dt,slow:true});}return r;},function(err){var dt=Date.now()-t0;push('network',['FAILED '+m+' '+u+': '+String(err)]);pushNet({kind:'fetch',method:m,url:u,status:0,ms:dt,failed:true,error:String(err)});throw err;});};}if(window.XMLHttpRequest){var xo=XMLHttpRequest.prototype.open;var xs=XMLHttpRequest.prototype.send;XMLHttpRequest.prototype.open=function(m,u){this.__d420_m=m;this.__d420_u=String(u||'');return xo.apply(this,arguments);};XMLHttpRequest.prototype.send=function(){var self=this;var t0=Date.now();self.addEventListener('loadend',function(){var dt=Date.now()-t0;if(self.status===0||self.status>=400){push('network',['HTTP '+self.status+' '+(self.__d420_m||'GET')+' '+(self.__d420_u||'')]);pushNet({kind:'xhr',method:self.__d420_m||'GET',url:self.__d420_u||'',status:self.status,ms:dt,failed:true});}else if(dt>=500){pushNet({kind:'xhr',method:self.__d420_m||'GET',url:self.__d420_u||'',status:self.status,ms:dt,slow:true});}});return xs.apply(this,arguments);};}window.__d420_errors_report=function(){var errs=(window.__d420_logs||[]).filter(function(l){return l.indexOf('[error]')===0||l.indexOf('[uncaught]')===0||l.indexOf('[rejection]')===0||l.indexOf('[network]')===0;}).slice(-12);var nets=(window.__d420_net||[]).filter(function(n){return n&&n.failed;}).slice(-8);var out='Fix these browser errors on '+location.href+':\\n';if(errs.length){out+='\\nConsole / runtime errors:\\n```\\n'+errs.join('\\n')+'\\n```\\n';}if(nets.length){out+='\\nFailed network requests:\\n';nets.forEach(function(n){out+='- '+n.method+' '+n.url+' -> HTTP '+n.status+' ('+n.ms+'ms)'+(n.error?' '+n.error:'')+'\\n';});}window.__d420_err_count=0;return out;};})();";
+
+// Interactive DOM element picker mounted in an isolated Shadow-DOM overlay so
+// the user can click any element on a page and drop its selector + context into Grok.
+const ELEMENT_PICKER_JS: str = "(function(){if(window.__d420_picker)return;var on=false,host,sr,box,lbl,prevCur='';function ensure(){if(host&&host.isConnected)return true;var root=document.documentElement||document.body;if(!root)return false;host=document.createElement('div');host.id='__d420_picker_host';host.style.cssText='position:fixed;inset:0;pointer-events:none;z-index:2147483647;margin:0;padding:0;border:0;';sr=host.attachShadow({mode:'open'});var st=document.createElement('style');st.textContent=':host{all:initial;position:fixed;inset:0;pointer-events:none;z-index:2147483647;font-family:-apple-system,BlinkMacSystemFont,system-ui,monospace;}#b{position:fixed;border:2px solid #c9f257;background:rgba(201,242,87,.14);border-radius:4px;box-shadow:0 0 0 2px rgba(17,19,21,.55);display:none;box-sizing:border-box;}#l{position:fixed;background:#111315;color:#c9f257;border:1px solid rgba(201,242,87,.65);font-size:11px;font-weight:600;padding:2px 7px;border-radius:5px;white-space:nowrap;display:none;box-shadow:0 4px 12px rgba(0,0,0,.4);}';sr.appendChild(st);box=document.createElement('div');box.id='b';lbl=document.createElement('div');lbl.id='l';sr.appendChild(box);sr.appendChild(lbl);root.appendChild(host);return true;}function cssEsc(s){return String(s).replace(/([^a-zA-Z0-9_-])/g,'\\\\$1');}function selectorFor(el){if(!el||el.nodeType!==1)return '';if(el.id)return '#'+cssEsc(el.id);var parts=[];var cur=el;while(cur&&cur.nodeType===1&&parts.length<4){var p=cur.tagName.toLowerCase();if(cur.id){parts.unshift('#'+cssEsc(cur.id));break;}var cls=(typeof cur.className==='string'?cur.className:'').trim().split(/\\s+/).filter(Boolean).slice(0,2);if(cls.length){p+='.'+cls.map(cssEsc).join('.');}var sibs=cur.parentElement?Array.prototype.filter.call(cur.parentElement.children,function(c){return c.tagName===cur.tagName;}):[];if(sibs.length>1){p+=':nth-of-type('+(sibs.indexOf(cur)+1)+')';}parts.unshift(p);if(cur.tagName==='BODY'||cur.tagName==='HTML')break;cur=cur.parentElement;}return parts.join(' > ');}function shortTag(el){var s=el.tagName.toLowerCase();if(el.id)s+='#'+el.id;else{var c=(typeof el.className==='string'?el.className:'').trim().split(/\\s+/).filter(Boolean)[0];if(c)s+='.'+c;}return s;}function onMove(e){if(!on||!ensure())return;var el=document.elementFromPoint(e.clientX,e.clientY);if(!el||el.id==='__d420_picker_host'||el.id==='__d420_hud_host')return;var r=el.getBoundingClientRect();box.style.display='block';box.style.left=r.left+'px';box.style.top=r.top+'px';box.style.width=r.width+'px';box.style.height=r.height+'px';lbl.textContent='<'+shortTag(el)+'> '+Math.round(r.width)+'x'+Math.round(r.height);lbl.style.display='block';var ly=r.top>=26?r.top-24:Math.min(window.innerHeight-24,r.bottom+4);lbl.style.left=Math.max(4,Math.min(window.innerWidth-180,r.left))+'px';lbl.style.top=Math.max(4,ly)+'px';}function onClick(e){if(!on)return;e.preventDefault();e.stopPropagation();e.stopImmediatePropagation();var el=document.elementFromPoint(e.clientX,e.clientY);stop();if(!el)return;var r=el.getBoundingClientRect();var txt=(el.innerText||el.textContent||'').replace(/\\s+/g,' ').trim().slice(0,120);var html=(el.outerHTML||'').replace(/\\s+/g,' ').trim().slice(0,280);window.__d420_picked=JSON.stringify({url:location.href,selector:selectorFor(el),tag:el.tagName.toLowerCase(),text:txt,width:Math.round(r.width),height:Math.round(r.height),html:html});}function onKey(e){if(!on)return;if(e.key==='Escape'){e.preventDefault();e.stopPropagation();stop();window.__d420_picked='__CANCELLED__';}}function start(){if(on)return;on=true;window.__d420_picked='';ensure();prevCur=document.documentElement.style.cursor||'';document.documentElement.style.cursor='crosshair';window.addEventListener('mousemove',onMove,true);window.addEventListener('click',onClick,true);window.addEventListener('keydown',onKey,true);}function stop(){if(!on)return;on=false;document.documentElement.style.cursor=prevCur;window.removeEventListener('mousemove',onMove,true);window.removeEventListener('click',onClick,true);window.removeEventListener('keydown',onKey,true);if(box)box.style.display='none';if(lbl)lbl.style.display='none';}function poll(){var v=window.__d420_picked||'';if(v)window.__d420_picked='';return v;}window.__d420_picker={start:start,stop:stop,active:function(){return on;},poll:poll};})();";
 
 // Isolated Shadow-DOM visual HUD mounted on `document.documentElement` (outside
 // `document.body`) so page CSS never interferes, clicks pass through, and
@@ -70,6 +75,7 @@ fn normalize_url(raw: str) -> text::Text {
 
 const EV_SHOW_BROWSER_TAB: str = "desk420.chat.show_browser_tab";
 const EV_BROWSER_PERSIST_CHANGED: str = "desk420.browser.persist_changed";
+const EV_BROWSER_SEND_TO_COMPOSER: str = "desk420.browser.send_to_composer";
 const MAX_HISTORY_ENTRIES: usize = 100 as usize;
 const MAX_HISTORY_SLOTS: usize = 10 as usize;
 
@@ -135,6 +141,10 @@ struct _BrowserState {
     history_loaded: bool,
     history_open: bool,
     history_path_override: text::Text,
+    pick_mode: bool,
+    error_count: i64,
+    pending_composer_payload: text::Text,
+    poll_timer: services::Cancellable,
 }
 
 static _STATE_LIVE: bool = false;
@@ -170,9 +180,162 @@ fn _ensure_state() {
             history_loaded: false,
             history_open: false,
             history_path_override: text::from_str(""),
+            pick_mode: false,
+            error_count: 0 as i64,
+            pending_composer_payload: text::from_str(""),
+            poll_timer: services::Cancellable::none(),
         };
         _STATE_LIVE = true;
     }
+}
+
+fn take_composer_payload() -> text::Text {
+    _ensure_state();
+    let out: text::Text = _STATE.pending_composer_payload.clone();
+    _STATE.pending_composer_payload = text::from_str("");
+    return out;
+}
+
+fn _emit_to_composer(payload: str) {
+    _ensure_state();
+    if payload.trim().is_empty() { return; }
+    _STATE.pending_composer_payload = text::from_str(payload);
+    events::emit(EV_BROWSER_SEND_TO_COMPOSER);
+}
+
+fn format_picked_element_prompt(raw_json: str) -> text::Text {
+    guard let result::Result::Ok(v) = json::Value::parse(source: raw_json) else {
+        return text::from_str("");
+    };
+    let page_url: text::Text = v.field_str("url", "");
+    let sel: text::Text = v.field_str("selector", "");
+    let tag: text::Text = v.field_str("tag", "element");
+    let txt: text::Text = v.field_str("text", "");
+    let html: text::Text = v.field_str("html", "");
+    let w: i64 = v.field_number("width", 0.0f64) as i64;
+    let h: i64 = v.field_number("height", 0.0f64) as i64;
+    var out: text::Text = if page_url.is_empty() {
+        text::from_str("Selected browser element:\n")
+    } else {
+        "Selected browser element on ${page_url.view()}:\n"
+    };
+    if !sel.is_empty() {
+        let _ = out.append("- Selector: `<${tag.view()}>` (`${sel.view()}`) · ${w}×${h}px\n");
+    } else {
+        let _ = out.append("- Element: `<${tag.view()}>` · ${w}×${h}px\n");
+    }
+    if !txt.is_empty() {
+        let _ = out.append("- Text: \"${txt.view()}\"\n");
+    }
+    if !html.is_empty() {
+        let _ = out.append("- HTML: `${html.view()}`\n");
+    }
+    let _ = out.append("\n");
+    return out;
+}
+
+fn _on_picker_poll_result(ok: bool, res: str, _ctx: *u8) {
+    _ensure_state();
+    if !ok { return; }
+    let trimmed: str = res.trim();
+    if trimmed.is_empty() { return; }
+    if trimmed == "__CANCELLED__" {
+        _STATE.pick_mode = false;
+        _sync_view();
+        return;
+    }
+    _STATE.pick_mode = false;
+    _sync_view();
+    let formatted: text::Text = format_picked_element_prompt(trimmed);
+    if !formatted.is_empty() {
+        _emit_to_composer(formatted.view());
+    }
+}
+
+fn _on_error_count_result(ok: bool, res: str, _ctx: *u8) {
+    _ensure_state();
+    if !ok { return; }
+    var n: i64 = 0 as i64;
+    if let option::Option::Some(v) = res.trim().to_i64() {
+        if v > (0 as i64) { n = v; }
+    }
+    if n != _STATE.error_count {
+        _STATE.error_count = n;
+        _sync_error_badge();
+    }
+}
+
+fn _on_errors_report_result(ok: bool, res: str, _ctx: *u8) {
+    _ensure_state();
+    _STATE.error_count = 0 as i64;
+    _sync_error_badge();
+    if !ok { return; }
+    if !res.trim().is_empty() {
+        _emit_to_composer(res);
+    }
+}
+
+fn _sync_error_badge() {
+    let n: i64 = _STATE.error_count;
+    let show: bool = n > (0 as i64);
+    if show {
+        let lbl: text::Text = if n == (1 as i64) {
+            text::from_str("1 error")
+        } else {
+            "${n} errors"
+        };
+        if let option::Option::Some(tb) = m_text_button::find("web:errors_btn") {
+            let _tb: m_text_button::TextButton = tb.set_title(lbl.view());
+        }
+    }
+    style::show("web:errors_btn", show);
+}
+
+fn _schedule_poll_tick() {
+    _ensure_state();
+    if !_STATE.mounted { return; }
+    let delay: f64 = if _STATE.pick_mode { 0.16f64 } else { 1.4f64 };
+    _STATE.poll_timer = services::after(delay, _on_poll_tick);
+}
+
+fn _on_poll_tick(_ctx: *u8) {
+    _ensure_state();
+    if !_STATE.mounted { return; }
+    var active_id: u64 = 0 as u64;
+    var active_ready: bool = false;
+    if let option::Option::Some(tp) = _STATE.tabs.at_ptr(_STATE.active_tab) {
+        active_id = (*tp).id;
+        active_ready = (*tp).has_page && !(*tp).loading;
+    }
+    if active_ready && active_id != (0 as u64) {
+        let wk: text::Text = _web_key(active_id);
+        if let option::Option::Some(w) = m_web::find(wk.view()) {
+            if _STATE.pick_mode {
+                web_driver::eval_js(w.node(), "(window.__d420_picker?window.__d420_picker.poll():'')", _on_picker_poll_result, 0 as *u8);
+            } else {
+                web_driver::eval_js(w.node(), "String(window.__d420_err_count||0)", _on_error_count_result, 0 as *u8);
+            }
+        }
+    }
+    _schedule_poll_tick();
+}
+
+fn _set_pick_mode(enabled: bool) {
+    _ensure_state();
+    _STATE.pick_mode = enabled;
+    if let option::Option::Some(tid) = _active_tab_id() {
+        let wk: text::Text = _web_key(tid);
+        if let option::Option::Some(w) = m_web::find(wk.view()) {
+            if enabled {
+                web_driver::eval_js(w.node(), ELEMENT_PICKER_JS, _eval_noop, 0 as *u8);
+                web_driver::eval_js(w.node(), "if(window.__d420_picker)window.__d420_picker.start();", _eval_noop, 0 as *u8);
+            } else {
+                web_driver::eval_js(w.node(), "if(window.__d420_picker)window.__d420_picker.stop();", _eval_noop, 0 as *u8);
+            }
+        }
+    }
+    _sync_view();
+    _schedule_poll_tick();
 }
 
 fn _history_file_path() -> text::Text {
@@ -542,6 +705,7 @@ fn _ensure_hook_for(idx: usize) {
         if wn.is_not_null() && core::native(wn).is_not_null() {
             web_driver::add_user_script(wn, CONSOLE_CAPTURE_JS);
             web_driver::add_user_script(wn, AGENT_HUD_JS);
+            web_driver::add_user_script(wn, ELEMENT_PICKER_JS);
             if let option::Option::Some(tp2) = _STATE.tabs.at_ptr(idx) {
                 (*tp2).hook_installed = true;
             }
@@ -628,6 +792,20 @@ fn _sync_view() {
             core::set_background_color(dn, style::lime());
         }
     }
+
+    // Pick-element toggle & browser error badge
+    let pick_on: bool = _STATE.pick_mode && active_has_page;
+    if let option::Option::Some(sym) = m_symbol::find("web:pick_btn:sym") {
+        let _s: m_symbol::Symbol = sym.set_color(if pick_on { style::lime_text() } else if active_has_page { style::muted() } else { style::faint() });
+    }
+    if let option::Option::Some(pb) = mount::find("web:pick_btn") {
+        core::set_background_color(pb, if pick_on { style::lime_wash() } else { vocab::Color::clear() });
+    }
+    style::show("web:pick_bar", pick_on);
+    if !active_has_page && _STATE.error_count != (0 as i64) {
+        _STATE.error_count = 0 as i64;
+    }
+    _sync_error_badge();
 
     // Persistent logins & history indicator + collapsible history drawer
     let persist_on: bool = prefs::browser_persist();
@@ -1007,6 +1185,23 @@ impl BrowserPane {
                         .shrink(1.0f64)
                         .min_width(60.0f64)
                         .height(28.0f64)
+                    text_button("0 errors", key: "web:errors_btn",
+                    font_size: 11.0f64,
+                    font_weight: vocab::FontWeight::Semibold,
+                    text_color: style::danger(),
+                    bordered: false,
+                    corner_radius: vocab::Corners::all(6.0f64),
+                    on_click: this.on_fix_browser_errors)
+                        .padding_edge(flex::Edge::Horizontal, 8.0f64)
+                        .padding_edge(flex::Edge::Vertical, 4.0f64)
+                        .set_background_color(style::danger_wash())
+                        .set_tooltip("Send captured console and network errors to Grok")
+                        .shrink(0.0f64)
+                    style::circle_icon(icons::ads_click, "web:pick_btn",
+                    title: "Pick element on page to send to Grok",
+                    size: 28.0f64, icon_size: 16.5f64,
+                    color: style::muted(),
+                    on_click: this.on_toggle_pick)
                     style::circle_icon(icons::cookie, "web:persist_btn",
                     title: "Isolated browser session (click to keep logins & history)",
                     size: 28.0f64, icon_size: 16.0f64,
@@ -1098,6 +1293,31 @@ impl BrowserPane {
                     .padding_edge(flex::Edge::Vertical, 8.0f64)
                     .set_background_color(style::card())
 
+                hstack(key: "web:pick_bar") {
+                    style::dot(7.0f64, style::lime())
+                    label("Click any element on the page to send to Grok (Esc to cancel)",
+                    font_size: 12.0f64,
+                    font_weight: vocab::FontWeight::Medium,
+                    text_color: style::ink(),
+                    line_break: vocab::LineBreak::TailTruncation,
+                    max_lines: 1 as i64)
+                        .grow(1.0f64)
+                        .shrink(1.0f64)
+                    text_button("Cancel", key: "web:pick_cancel",
+                    font_size: 12.0f64,
+                    font_weight: vocab::FontWeight::Semibold,
+                    text_color: style::lime_text(),
+                    bordered: false,
+                    on_click: this.on_cancel_pick)
+                        .shrink(0.0f64)
+                }
+                .align(flex::Align::Center)
+                    .gap(8.0f64)
+                    .height(34.0f64)
+                    .shrink(0.0f64)
+                    .padding_edge(flex::Edge::Horizontal, 12.0f64)
+                    .set_background_color(style::lime_wash())
+
                 hstack(key: "web:agent_bar") {
                     style::dot(7.0f64, style::lime(), key: "web:agent_dot")
                     label("Grok is driving this tab", key: "web:agent_label",
@@ -1170,12 +1390,39 @@ impl BrowserPane {
         _ensure_all_tab_views();
         _sync_address_bar();
         _sync_view();
+        _schedule_poll_tick();
     }
 
     fn disarm(ref this) {
         _ensure_state();
         _STATE.mounted = false;
+        _STATE.pick_mode = false;
+        _STATE.poll_timer.cancel();
         this.persist_sub = events::Subscription::none();
+    }
+
+    fn on_toggle_pick(ref this, _sender: *u8) -> bool {
+        _ensure_state();
+        var has_p: bool = false;
+        if let option::Option::Some(tp) = _STATE.tabs.at_ptr(_STATE.active_tab) {
+            has_p = (*tp).has_page;
+        }
+        if !has_p { return true; }
+        _set_pick_mode(!_STATE.pick_mode);
+        return true;
+    }
+
+    fn on_cancel_pick(ref this, _sender: *u8) {
+        _set_pick_mode(false);
+    }
+
+    fn on_fix_browser_errors(ref this, _sender: *u8) {
+        _ensure_state();
+        guard let option::Option::Some(tid) = _active_tab_id() else { return; };
+        let wk: text::Text = _web_key(tid);
+        if let option::Option::Some(w) = m_web::find(wk.view()) {
+            web_driver::eval_js(w.node(), "(window.__d420_errors_report?window.__d420_errors_report():'')", _on_errors_report_result, 0 as *u8);
+        }
     }
 
     fn on_persist_changed_ev(ref this, _name: str) {
@@ -1762,4 +2009,14 @@ fn browser_history_records_dedups_persists_and_clears() {
     assert _STATE.history.count() == (0 as usize);
     assert !fs::exists(test_path);
     _STATE_LIVE = false;
+}
+
+#[test]
+fn picked_element_prompt_formats_selector_dimensions_and_html() {
+    let raw: str = "{\"url\":\"http://localhost:3000\",\"selector\":\"#submit-btn\",\"tag\":\"button\",\"text\":\"Save\",\"width\":120,\"height\":38,\"html\":\"<button id=\\\"submit-btn\\\">Save</button>\"}";
+    let prompt: text::Text = format_picked_element_prompt(raw);
+    assert prompt.contains("http://localhost:3000");
+    assert prompt.contains("#submit-btn");
+    assert prompt.contains("120×38px");
+    assert prompt.contains("Save");
 }
