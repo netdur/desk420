@@ -222,6 +222,7 @@ struct _ToolReply {
     ok: bool,
     is_image: bool,
     data: text::Text,
+    raw_bytes: vec::Vec[u8],
 }
 
 fn _reply_text(ok: bool, data: str) -> _ToolReply {
@@ -229,7 +230,60 @@ fn _reply_text(ok: bool, data: str) -> _ToolReply {
         ok: ok,
         is_image: false,
         data: text::from_str(data),
+        raw_bytes: vec::new::[u8](),
     };
+}
+
+const _B64_ALPHA: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+// Linear O(N) RFC 4648 standard base64 encoder.
+// `stdlib/base64::encode_bytes` calls `Text::appending` (full-string clone) per
+// 3-byte triple, which is O(N^2) and freezes for 20s+ on a 1.5 MB Retina PNG.
+fn _fast_base64_encode(bytes: vec::Vec[u8]) -> text::Text {
+    let n: usize = bytes.count();
+    if n == (0 as usize) { return text::from_str(""); }
+    let src: u8[] = bytes.as_slice();
+    let alpha_ptr: *u8 = { #str_ptr(_B64_ALPHA) };
+    var out: vec::Vec[u8] = vec::new::[u8]();
+    var chunk: [u8; 4096] = #zero::[[u8; 4096]]();
+    var clen: usize = 0 as usize;
+    var i: usize = 0 as usize;
+    while (i +% (3 as usize)) <= n {
+        let b0: u32 = src[i] as u32;
+        let b1: u32 = src[i +% (1 as usize)] as u32;
+        let b2: u32 = src[i +% (2 as usize)] as u32;
+        chunk[clen] = { *(((alpha_ptr as usize) +% ((b0 >> (2 as u32)) as usize)) as *u8) };
+        chunk[clen +% (1 as usize)] = { *(((alpha_ptr as usize) +% ((((b0 & (0x03 as u32)) << (4 as u32)) | (b1 >> (4 as u32))) as usize)) as *u8) };
+        chunk[clen +% (2 as usize)] = { *(((alpha_ptr as usize) +% ((((b1 & (0x0F as u32)) << (2 as u32)) | (b2 >> (6 as u32))) as usize)) as *u8) };
+        chunk[clen +% (3 as usize)] = { *(((alpha_ptr as usize) +% ((b2 & (0x3F as u32)) as usize)) as *u8) };
+        clen = clen +% (4 as usize);
+        if clen >= (4096 as usize) {
+            let _ = out.extend_from_raw({ #addr_of(chunk[0]) }, clen);
+            clen = 0 as usize;
+        }
+        i = i +% (3 as usize);
+    }
+    let left: usize = n -% i;
+    if left == (1 as usize) {
+        let b0: u32 = src[i] as u32;
+        chunk[clen] = { *(((alpha_ptr as usize) +% ((b0 >> (2 as u32)) as usize)) as *u8) };
+        chunk[clen +% (1 as usize)] = { *(((alpha_ptr as usize) +% (((b0 & (0x03 as u32)) << (4 as u32)) as usize)) as *u8) };
+        chunk[clen +% (2 as usize)] = '=' as u8;
+        chunk[clen +% (3 as usize)] = '=' as u8;
+        clen = clen +% (4 as usize);
+    } else if left == (2 as usize) {
+        let b0: u32 = src[i] as u32;
+        let b1: u32 = src[i +% (1 as usize)] as u32;
+        chunk[clen] = { *(((alpha_ptr as usize) +% ((b0 >> (2 as u32)) as usize)) as *u8) };
+        chunk[clen +% (1 as usize)] = { *(((alpha_ptr as usize) +% ((((b0 & (0x03 as u32)) << (4 as u32)) | (b1 >> (4 as u32))) as usize)) as *u8) };
+        chunk[clen +% (2 as usize)] = { *(((alpha_ptr as usize) +% (((b1 & (0x0F as u32)) << (2 as u32)) as usize)) as *u8) };
+        chunk[clen +% (3 as usize)] = '=' as u8;
+        clen = clen +% (4 as usize);
+    }
+    if clen > (0 as usize) {
+        let _ = out.extend_from_raw({ #addr_of(chunk[0]) }, clen);
+    }
+    return text::from_str(out.as_byte_view());
 }
 
 enum _MainOp {
@@ -260,11 +314,15 @@ fn _on_snap_reply(ok: bool, bytes: *u8, len: usize, raw_ctx: *u8) {
         let _ = ch.send(_reply_text(false, "Failed to capture browser screenshot."));
         return;
     }
-    let b64: text::Text = base64::encode_bytes(bytes, len);
+    // Copy raw PNG bytes quickly on the main thread; base64 encoding runs off-main
+    // on the MCP worker thread so the UI never stalls on Retina snapshots.
+    var png: vec::Vec[u8] = vec::new::[u8]();
+    let _ = png.extend_from_raw(bytes, len);
     let _ = ch.send(_ToolReply {
         ok: true,
         is_image: true,
-        data: b64,
+        data: text::from_str(""),
+        raw_bytes: png,
     });
 }
 
@@ -695,10 +753,11 @@ fn _dispatch_tool_call(name: str, args: json::Value, session_id: str, session_cw
         // Hide the in-page HUD during snapshot capture so Grok sees the clean page,
         // then flash the shutter indicator right after.
         let _ = _call_main_timeout(_MainOp::EvalJs(text::from_str(session_id), text::from_str(HUD_HIDE_JS), text::from_str(session_cwd)), 1000 as i32);
-        let rep: _ToolReply = _call_main(_MainOp::Screenshot(text::from_str(session_id), text::from_str(session_cwd)));
+        let rep: _ToolReply = _call_main_timeout(_MainOp::Screenshot(text::from_str(session_id), text::from_str(session_cwd)), 15000 as i32);
         let _ = _call_main_timeout(_MainOp::EvalJs(text::from_str(session_id), _with_hud(HUD_SHOT_FLASH_JS), text::from_str(session_cwd)), 1000 as i32);
         if !rep.ok || !rep.is_image { return _text_content_result(rep.data.view(), is_error: true); }
-        return _image_content_result(rep.data.view());
+        let b64: text::Text = _fast_base64_encode(rep.raw_bytes);
+        return _image_content_result(b64.view());
     }
     if name == "browser_press" {
         let key_name: text::Text = args.field_str("key", "");
@@ -1462,4 +1521,50 @@ fn hud_scripts_inject_visual_feedback_and_redact_passwords() {
     assert pj.contains("__d420_hud.target") && pj.contains("'KEY'");
     assert HUD_HIDE_JS.contains("hideNow");
     assert HUD_SHOT_FLASH_JS.contains("flashShot");
+}
+
+#[test]
+fn fast_base64_matches_rfc4648_and_scales_linearly() {
+    // Verify exact parity with stdlib/base64 across all padding remainders (0, 1, 2).
+    let samples: [str; 5] = ["", "f", "fo", "foo", "hello world! 1234567890"];
+    var si: usize = 0 as usize;
+    while si < (5 as usize) {
+        let s: str = samples[si];
+        var v: vec::Vec[u8] = vec::new::[u8]();
+        if s.count() > (0 as usize) {
+            let _ = v.extend_from_raw({ #str_ptr(s) }, s.count());
+        }
+        let got: text::Text = _fast_base64_encode(v);
+        let expected: text::Text = base64::encode(s);
+        assert got.equals(expected.view());
+        si = si +% (1 as usize);
+    }
+
+    // Verify arbitrary binary bytes (0x00..0xFF) match stdlib/base64::encode_bytes.
+    var bin: [u8; 5] = [0u8, 127u8, 128u8, 254u8, 255u8];
+    var bv: vec::Vec[u8] = vec::new::[u8]();
+    let _ = bv.extend_from_raw({ #addr_of(bin[0]) }, 5 as usize);
+    let got_bin: text::Text = _fast_base64_encode(bv);
+    let exp_bin: text::Text = base64::encode_bytes({ #addr_of(bin[0]) }, 5 as usize);
+    assert got_bin.equals(exp_bin.view());
+
+    // Verify 1 MB buffer encodes quickly in linear time (would take ~15s+ with O(N^2)).
+    var big: vec::Vec[u8] = vec::new::[u8]();
+    var blk: [u8; 4096] = #zero::[[u8; 4096]]();
+    var bi: usize = 0 as usize;
+    while bi < (4096 as usize) {
+        blk[bi] = (bi & (0xFF as usize)) as u8;
+        bi = bi +% (1 as usize);
+    }
+    var ci: usize = 0 as usize;
+    while ci < (256 as usize) {
+        let _ = big.extend_from_raw({ #addr_of(blk[0]) }, 4096 as usize);
+        ci = ci +% (1 as usize);
+    }
+    let t0: i64 = time::now_millis();
+    let enc: text::Text = _fast_base64_encode(big);
+    let dt: i64 = time::now_millis() - t0;
+    // 1,048,576 bytes -> ceil(1048576 / 3) * 4 = 1,398,104 base64 chars.
+    assert enc.count() == (1398104 as usize);
+    assert dt < (2000 as i64);
 }

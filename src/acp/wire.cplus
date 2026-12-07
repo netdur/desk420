@@ -103,9 +103,22 @@ fn _parse_id(v: json::Value) -> option::Option[JsonRpcId] {
 }
 
 fn _parse_error(v: json::Value) -> RpcError {
+    var msg: text::Text = v.field_str("message", "unknown error");
+    if let option::Option::Some(dv) = v.value(for_key: "data") {
+        if let option::Option::Some(ds) = dv.as_text() {
+            if !ds.view().trim().is_empty() {
+                msg = ds;
+            }
+        } else {
+            let dm: text::Text = dv.field_str("message", "");
+            if !dm.view().trim().is_empty() {
+                msg = dm;
+            }
+        }
+    }
     return RpcError {
         code: v.field_number("code", -32000.0f64) as i64,
-        message: v.field_str("message", "unknown error"),
+        message: msg,
     };
 }
 
@@ -280,6 +293,19 @@ fn envelope_roundtrips_all_three_kinds() {
                 got_err = e.code == (-32000 as i64) && e.message.equals("Authentication required");
             }
             assert got_err;
+        }
+        _other => { assert false; }
+    }
+
+    // 5. Response with nested error.data.message unwraps the specific detail
+    let nested_err: str = "{\"jsonrpc\":\"2.0\",\"id\":9,\"error\":{\"code\":-32603,\"message\":\"Internal error\",\"data\":{\"message\":\"API error (status 402 Payment Required): Grok Build usage balance exhausted\"}}}";
+    match decode_line(nested_err) {
+        Envelope::Response(r) => {
+            var got_detail: bool = false;
+            if let option::Option::Some(e) = r.error {
+                got_detail = e.code == (-32603 as i64) && e.message.contains("402 Payment Required");
+            }
+            assert got_detail;
         }
         _other => { assert false; }
     }

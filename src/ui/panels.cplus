@@ -31,6 +31,9 @@ const DIVIDER: f64 = 1.0f64;
 static _INIT: bool = false;
 static _SIDEBAR_HIDDEN: bool = false;
 static _PANEL_HIDDEN: bool = false;
+static _BUILDER_MODE: bool = false;
+static _SAVED_SIDEBAR_BEFORE_BUILDER: bool = false;
+static _SAVED_PANEL_W_BEFORE_BUILDER: f64 = 0.0f64;
 
 fn _ensure_state() {
     if _INIT { return; }
@@ -105,6 +108,63 @@ fn show_panel() {
     }
 }
 
+fn builder_mode() -> bool {
+    _ensure_state();
+    return _BUILDER_MODE;
+}
+
+fn set_builder_mode(enabled: bool) {
+    _ensure_state();
+    if enabled == _BUILDER_MODE { return; }
+    _BUILDER_MODE = enabled;
+    if enabled {
+        _SAVED_SIDEBAR_BEFORE_BUILDER = _SIDEBAR_HIDDEN;
+        if !_SIDEBAR_HIDDEN {
+            toggle_sidebar();
+        }
+        show_panel();
+        if let option::Option::Some(sp) = m_split::find("conv:split") {
+            let total: f64 = sp.width();
+            if total > 700.0f64 {
+                let cur_panel_w: f64 = total - sp.position() - DIVIDER;
+                _SAVED_PANEL_W_BEFORE_BUILDER = cur_panel_w;
+                let target_chat_w: f64 = (total * 0.36f64).clamp(360.0f64, 520.0f64);
+                let _s: m_split::Split = sp.set_position(target_chat_w);
+            }
+        }
+    } else {
+        if !_SAVED_SIDEBAR_BEFORE_BUILDER && _SIDEBAR_HIDDEN {
+            toggle_sidebar();
+        }
+        if _SAVED_PANEL_W_BEFORE_BUILDER >= PANEL_MIN {
+            if let option::Option::Some(sp) = m_split::find("conv:split") {
+                let total: f64 = sp.width();
+                if total > 700.0f64 {
+                    var pos: f64 = total - _SAVED_PANEL_W_BEFORE_BUILDER - DIVIDER;
+                    if pos < CENTRE_MIN { pos = CENTRE_MIN; }
+                    let _s: m_split::Split = sp.set_position(pos);
+                }
+            }
+        }
+    }
+}
+
+fn toggle_builder_mode() {
+    set_builder_mode(!builder_mode());
+}
+
+fn sync_builder_layout() {
+    _ensure_state();
+    if !_BUILDER_MODE { return; }
+    if let option::Option::Some(sp) = m_split::find("conv:split") {
+        let total: f64 = sp.width();
+        if total > 700.0f64 {
+            let target_chat_w: f64 = (total * 0.36f64).clamp(360.0f64, 520.0f64);
+            let _s: m_split::Split = sp.set_position(target_chat_w);
+        }
+    }
+}
+
 // Bring a freshly mounted inspector in line with the shared hidden state.
 fn sync_panel(split_key: str, pane_key: str) {
     _ensure_state();
@@ -170,6 +230,10 @@ impl TrailingPanel {
     fn on_resized(ref this) { this._place(); }
 
     fn _place(ref this) {
+        if _BUILDER_MODE {
+            sync_builder_layout();
+            return;
+        }
         guard let option::Option::Some(sp) = m_split::find(this.split_key.view()) else { return; };
         if sp.is_collapsed(m_split::Pane::Trailing) { return; }
         if !core::is_visible(sp.node()) { return; }

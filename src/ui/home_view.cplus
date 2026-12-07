@@ -35,6 +35,8 @@ import "stdlib/vec" as vec;
 
 import "../acp/types" as types;
 import "../acp/wire" as wire;
+import "../engine/app_builder" as app_builder;
+import "../engine/dev_server" as dev_server;
 import "../engine/runtime" as engine;
 import "../engine/worktree" as worktree;
 import "../store/account" as account;
@@ -74,6 +76,8 @@ struct ProjectItem {
 const EV_HOME_SLASH: str = "desk420.home.slash";
 const EV_HOME_PASTE_IMAGE: str = "desk420.home.paste_image";
 const EV_HOME_COMPARE_ON: str = "desk420.home.compare_on";
+const EV_HOME_APP_MODE_ON: str = "desk420.home.app_mode_on";
+const APP_BUILDER_PLACEHOLDER: str = "Describe the web app you want to build (e.g. a SaaS landing page, habit tracker, dashboard)…";
 
 fn format_rss_kb(kb: i64) -> text::Text {
     if kb <= (0 as i64) { return text::from_str("Native AppKit"); }
@@ -165,6 +169,7 @@ struct HomeView {
     panel: panels::TrailingPanel,
     composer_has_text: bool,
     compare_2x: bool,
+    app_builder_mode: bool,
     sessions_sub: events::SignalSubscription[sessions::SessionsChange],
     status_sub: events::SignalSubscription[engine::EngineStateEvent],
     account_sub: events::SignalSubscription[account::AccountChange],
@@ -172,6 +177,7 @@ struct HomeView {
     slash_sub: events::Subscription,
     paste_img_sub: events::Subscription,
     compare_sub: events::Subscription,
+    app_mode_sub: events::Subscription,
 }
 
 impl HomeView {
@@ -187,6 +193,7 @@ impl HomeView {
             panel: panels::TrailingPanel::new("home:split", 320.0f64),
             composer_has_text: false,
             compare_2x: false,
+            app_builder_mode: false,
             sessions_sub: events::SignalSubscription[sessions::SessionsChange]::none(),
             status_sub: events::SignalSubscription[engine::EngineStateEvent]::none(),
             account_sub: events::SignalSubscription[account::AccountChange]::none(),
@@ -194,6 +201,7 @@ impl HomeView {
             slash_sub: events::Subscription::none(),
             paste_img_sub: events::Subscription::none(),
             compare_sub: events::Subscription::none(),
+            app_mode_sub: events::Subscription::none(),
         };
     }
 
@@ -353,27 +361,66 @@ impl HomeView {
     }
 
     fn _sync_compare_ui(ref this) {
-        let on: bool = this.compare_2x;
+        let cmp_on: bool = this.compare_2x;
+        let app_on: bool = this.app_builder_mode;
         if let option::Option::Some(tb) = text_button::find("home:compare_btn") {
             let _tb: text_button::TextButton = tb
-                .set_title(if on { "2× WT ✓" } else { "2× WT" })
-                .set_text_color(if on { style::lime_text() } else { style::muted() });
+                .set_title(if cmp_on { "2× WT ✓" } else { "2× WT" })
+                .set_text_color(if cmp_on { style::lime_text() } else { style::muted() });
         }
         if let option::Option::Some(n) = mount::find("home:compare_btn") {
-            core::set_background_color(n, if on { style::lime_wash() } else { style::chip() });
+            core::set_background_color(n, if cmp_on { style::lime_wash() } else { style::chip() });
+        }
+        if let option::Option::Some(ab) = text_button::find("home:app_btn") {
+            let _ab: text_button::TextButton = ab
+                .set_title(if app_on { "Build App ✓" } else { "Build App" })
+                .set_text_color(if app_on { style::lime_text() } else { style::muted() });
+        }
+        if let option::Option::Some(an) = mount::find("home:app_btn") {
+            core::set_background_color(an, if app_on { style::lime_wash() } else { style::chip() });
         }
         if let option::Option::Some(sb) = text_button::find("home:start") {
-            let _sb: text_button::TextButton = sb.set_title(if on { "Compare 2×  →" } else { "Start run  →" });
+            let start_lbl: str = if app_on {
+                "Build App  →"
+            } else if cmp_on {
+                "Compare 2×  →"
+            } else {
+                "Start run  →"
+            };
+            let _sb: text_button::TextButton = sb.set_title(start_lbl);
+        }
+        if !this.composer_has_text {
+            if let option::Option::Some(ta) = text_area::find("home:composer") {
+                let ph: str = if app_on { APP_BUILDER_PLACEHOLDER } else { style::COMPOSER_PLACEHOLDER };
+                let _ta: text_area::TextArea = ta.set_placeholder(ph);
+            }
         }
     }
 
     fn on_toggle_compare(ref this, _sender: *u8) {
         this.compare_2x = !this.compare_2x;
+        if this.compare_2x { this.app_builder_mode = false; }
+        this._sync_compare_ui();
+    }
+
+    fn on_toggle_app_mode(ref this, _sender: *u8) {
+        this.app_builder_mode = !this.app_builder_mode;
+        if this.app_builder_mode { this.compare_2x = false; }
         this._sync_compare_ui();
     }
 
     fn on_compare_on_event(ref this, _ev: str) {
         this.compare_2x = true;
+        this.app_builder_mode = false;
+        this._sync_compare_ui();
+        if let option::Option::Some(ta) = text_area::find("home:composer") {
+            let _ta: text_area::TextArea = ta.focus();
+        }
+    }
+
+    fn on_app_mode_on_event(ref this, _ev: str) {
+        this.app_builder_mode = true;
+        this.compare_2x = false;
         this._sync_compare_ui();
         if let option::Option::Some(ta) = text_area::find("home:composer") {
             let _ta: text_area::TextArea = ta.focus();
@@ -669,6 +716,37 @@ impl HomeView {
         } else {
             text::from_str(trimmed)
         };
+        if this.app_builder_mode {
+            let low_p: text::Text = prompt_txt.lowercased();
+            let tmpl: app_builder::AppTemplate = if low_p.contains("react") || low_p.contains("vite") {
+                app_builder::AppTemplate::ReactVite
+            } else {
+                app_builder::AppTemplate::InstantWeb
+            };
+            let sc_res: result::Result[app_builder::ScaffoldedApp, text::Text] = app_builder::scaffold_app(prompt_txt.view(), tmpl);
+            guard let result::Result::Ok(app) = sc_res else result::Result::Err(err_msg) {
+                runtime::alert("Could not create app", err_msg.view(), "OK");
+                return;
+            };
+            this.app_builder_mode = false;
+            this._sync_compare_ui();
+            this.composer_has_text = false;
+            let _ta: text_area::TextArea = ta.set_text("").set_placeholder(style::COMPOSER_PLACEHOLDER);
+            this.popup.hide();
+            engine::clear_external_link_notice();
+            sessions::add_project(app.path.view());
+            sessions::set_selected_project(app.path.view());
+            engine::new_chat(cwd: app.path.view());
+            engine::set_approval_mode(engine::ApprovalMode::AutoApprove);
+            dev_server::start_for_project(app.path.view());
+            panels::set_builder_mode(true);
+            if has_files {
+                engine::send_prompt_with_attachments(prompt_txt.view(), this.files.take_all());
+            } else {
+                engine::send_prompt(prompt_txt.view());
+            }
+            return;
+        }
         if this.compare_2x {
             let proj: text::Text = sessions::selected_project();
             guard let option::Option::Some(_repo_root) = worktree::repo_top_level(proj.view()) else {
@@ -836,6 +914,18 @@ impl HomeView {
                     style::picker_chip("home:model", "Model", on_changed: this.on_model_changed)
                     style::picker_chip("home:effort", "Effort", on_changed: this.on_effort_changed)
                     style::picker_chip("home:mode", "Approvals", on_changed: this.on_mode_changed)
+                    text_button("Build App", key: "home:app_btn",
+                    font_size: 12.0f64,
+                    font_weight: vocab::FontWeight::Medium,
+                    text_color: style::muted(),
+                    bordered: false,
+                    corner_radius: vocab::Corners::all(7.0f64),
+                    on_click: this.on_toggle_app_mode)
+                        .height(26.0f64)
+                        .padding_edge(flex::Edge::Horizontal, 9.0f64)
+                        .set_background_color(style::chip())
+                        .set_tooltip("Scaffold a fresh web app, start live preview, and open wide App Builder Mode")
+                        .shrink(0.0f64)
                     text_button("2× WT", key: "home:compare_btn",
                     font_size: 12.0f64,
                     font_weight: vocab::FontWeight::Medium,
@@ -1033,6 +1123,7 @@ impl HomeView: component::Lifecycle {
         this.slash_sub = events::on(EV_HOME_SLASH, this.on_slash_event);
         this.paste_img_sub = events::on(EV_HOME_PASTE_IMAGE, this.on_paste_image_event);
         this.compare_sub = events::on(EV_HOME_COMPARE_ON, this.on_compare_on_event);
+        this.app_mode_sub = events::on(EV_HOME_APP_MODE_ON, this.on_app_mode_on_event);
         if let option::Option::Some(l) = m_list::find("home:needs") {
             let _l: m_list::List = l
                 .set_selection_mode(vocab::SelectionMode::None)
@@ -1068,6 +1159,10 @@ fn paste_clipboard_image() {
 
 fn enable_compare_mode() {
     events::emit(EV_HOME_COMPARE_ON);
+}
+
+fn enable_app_builder_mode() {
+    events::emit(EV_HOME_APP_MODE_ON);
 }
 
 #[test]

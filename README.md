@@ -51,6 +51,7 @@ Download the latest `.dmg` from [GitHub Releases](https://github.com/netdur/desk
 
 ## What Desk420 Does
 
+- **App Builder Mode (Local Native Lovable)** — Toggle **`Build App`** on Home (or run **New Web App** in `⌘K`) to scaffold a git-initialized Instant Web (HTML + Tailwind) or React + Vite starter with curated design guidelines (`AGENTS.md`), auto-start a managed local dev server on a free port, switch into wide live-preview layout with **`Desktop` / `Tablet (768px)` / `Mobile (390px)`** viewport toggles, capture Vite/TS build errors with a 1-click **`Fix build error`** button, and deploy live via **`Publish`** (Cloudflare Pages, Vercel, or Netlify CLI).
 - **Parallel Git Worktrees & 2× Compare** — Spin up isolated git worktrees on dedicated branches (`⌘⇧N`) or toggle **`2× WT`** on Home to race the same prompt in two parallel worktrees simultaneously, inspect diffs side by side, and **Merge WT** back into your base branch (with automatic snapshot commit & conflict-safe abort) or **Drop WT** in one click.
 - **Built-in Browser with Visual HUD, Element Picker & Error Capture** — Grok drives per-session isolated `WKWebView` tabs via the built-in `desk420-browser` loopback MCP server with live visual feedback (neon viewport glow, gliding Grok cursor, target spotlight, click ripples, scanline sweep, password redaction) and instant user **Take Over**:
   - **Pick Element** crosshair in the browser toolbar highlights any DOM node and drops its selector, dimensions, text, and HTML directly into your prompt.

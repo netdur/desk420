@@ -26,6 +26,7 @@ import "stdlib/vec" as vec;
 import "./acp/types" as types;
 import "./agent_consent" as agent_consent;
 import "./browser/mcp_server" as browser_mcp;
+import "./engine/dev_server" as dev_server;
 import "./engine/runtime" as engine;
 import "./engine/updater" as updater;
 import "./engine/worktree" as worktree;
@@ -763,6 +764,7 @@ fn run(require_consent: bool = false) -> i32 {
         status::Status::Ok => 0 as i32,
         _other => 1 as i32,
     };
+    dev_server::shutdown();
     engine::shutdown();
     return rc;
 }

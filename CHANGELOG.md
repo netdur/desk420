@@ -2,6 +2,23 @@
 
 All notable changes to Desk420 are documented in this file.
 
+## [0.1.7] - 2026-12-07
+
+### Added
+- **App Builder Mode (Local Native Lovable)**:
+  - **`Build App`** toggle on Home and **`New Web App (Builder Mode)`** in Command Palette scaffold a git-initialized Instant Web (Tailwind + live reload) or React + Vite project in `~/Desk420Apps/` with curated `AGENTS.md` design rules and Auto-approve enabled for the fresh sandbox.
+  - **Managed auto dev-server supervisor** (`src/engine/dev_server.cplus`) detects `package.json` (`bun`/`npm run dev`, auto-installing dependencies on first run) or static `index.html`, allocates a free localhost port, waits for TCP readiness before opening the live URL in the Browser pane, and surfaces bundler/TS failures via a 1-click **`Fix build error`** button.
+  - **Preview-first Builder layout & viewport switcher**: wide live-preview split toggle (`Builder Mode`) plus **`Desktop` / `Tablet (768px)` / `Mobile (390px)`** viewport controls directly in the Browser toolbar.
+  - **Inline live progress & file-edit pills**: Lovable-style spinning status bar right above the composer (`Thinking…`, `Editing index.html…`, `Capturing screenshot…`, plus `N steps · Details`) and compact inline `✓ Edited <file>` pills in the chat transcript so non-technical users can see live progress without switching to the Run tab.
+  - **Computed-style Pick Element**: `ELEMENT_PICKER_JS` now captures rendered font size, color, background, padding, and border radius alongside selector and HTML.
+  - **One-click `Publish`**: builds and deploys via `wrangler` (Cloudflare Pages), `vercel`, or `netlify` CLI off-main, copying the live HTTPS URL to the clipboard.
+
+### Fixed
+- **Browser screenshot timeouts on image-heavy pages**: replaced the O(N²) `stdlib/base64` encoding running on the main UI thread with a linear O(N) chunked base64 encoder running off-main in the MCP worker thread, preventing multi-megabyte Retina PNG snapshots from stalling the UI and timing out.
+- **Agent `browser_resize` viewport clobbering**: prevented `_sync_view()` from resetting custom agent viewport dimensions back to Desktop (`100%`) before `browser_screenshot` or `browser_eval`, and triggered immediate `web:stage` relayout on resize.
+- **Blank initial `WKWebView` preview**: ensured newly mounted browser views initialize with `100% × 100%` dimensions in `web:stage` and wait for the dev-server port to accept connections before loading.
+- **Clear API error & 402 balance notices**: unwrapped nested JSON-RPC `error.data.message` in the ACP wire decoder instead of displaying generic `"Internal error"`, and routed `402 Payment Required` / usage balance exhausted errors to the `Usage quota reached` notice card.
+
 ## [0.1.6] - 2026-12-06
 
 ### Added

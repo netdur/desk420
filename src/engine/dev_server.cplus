@@ -1,0 +1,576 @@
+// src/engine/dev_server.cplus — managed background dev-server supervisor for
+// Desk420 App Builder Mode.
+//
+// Auto-detects `package.json` (`dev` script via bun/npm, installing deps on
+// first run if needed) or static `index.html` projects (via python3 http.server),
+// picks a free localhost port, streams stdout/stderr off-main, extracts the live
+// `http://localhost:<port>` URL, and captures bundler/compile errors so the UI
+// can offer a one-click "Fix build error" button.
+
+import "events/events" as events;
+import "facet/services" as services;
+import "stdlib/channel" as channel;
+import "stdlib/fs" as fs;
+import "stdlib/line_reader" as line_reader;
+import "stdlib/net" as net;
+import "stdlib/option" as option;
+import "stdlib/path" as path;
+import "stdlib/process" as process;
+import "stdlib/result" as result;
+import "stdlib/text" as text;
+import "stdlib/thread" as thread;
+import "stdlib/time" as time;
+import "stdlib/vec" as vec;
+
+import "./app_builder" as app_builder;
+
+enum ServerKind {
+    None,
+    NodeDev,
+    StaticHtml,
+}
+
+enum ServerStatus {
+    Stopped,
+    Installing,
+    Starting,
+    Running,
+    Failed,
+}
+
+struct DevServerChange {
+    status: ServerStatus,
+    url_changed: bool,
+    error_changed: bool,
+}
+
+// ───────────────────────────── pure detection & parsing ─────────────────────────────
+
+fn detect_server_kind(cwd: str) -> ServerKind {
+    if cwd == "" || !fs::is_dir(cwd) { return ServerKind::None; }
+    let pkg_p: text::Text = path::join(base: cwd, child: "package.json");
+    if fs::exists(pkg_p.view()) {
+        if let result::Result::Ok(body) = fs::read_to_string(pkg_p.view()) {
+            if body.contains("\"dev\"") {
+                return ServerKind::NodeDev;
+            }
+        }
+    }
+    let idx_p: text::Text = path::join(base: cwd, child: "index.html");
+    if fs::exists(idx_p.view()) {
+        return ServerKind::StaticHtml;
+    }
+    return ServerKind::None;
+}
+
+fn pick_free_port(start: u16, end_incl: u16) -> u16 {
+    var p: u16 = start;
+    while p <= end_incl {
+        match net::listen_tcp(p) {
+            result::Result::Ok(_l) => {
+                // Listener drops here and closes the probe socket cleanly.
+                return p;
+            }
+            result::Result::Err(_) => {}
+        }
+        if p == (65535 as u16) { break; }
+        p = p +% (1 as u16);
+    }
+    return start;
+}
+
+fn strip_ansi(raw: str) -> text::Text {
+    var out: text::Text = text::new();
+    let n: usize = raw.count();
+    var i: usize = 0 as usize;
+    while i < n {
+        let b: u8 = match raw.byte_at(i) {
+            option::Option::Some(v) => v,
+            option::Option::None => 0 as u8,
+        };
+        if b == (27 as u8) {
+            i = i +% (1 as usize);
+            if i < n {
+                let next_b: u8 = match raw.byte_at(i) {
+                    option::Option::Some(v) => v,
+                    option::Option::None => 0 as u8,
+                };
+                if next_b == (91 as u8) {
+                    // CSI sequence ESC [ ... letter
+                    i = i +% (1 as usize);
+                    while i < n {
+                        let cb: u8 = match raw.byte_at(i) {
+                            option::Option::Some(v) => v,
+                            option::Option::None => 0 as u8,
+                        };
+                        i = i +% (1 as usize);
+                        if cb >= (64 as u8) && cb <= (126 as u8) { break; }
+                    }
+                    continue;
+                }
+            }
+            continue;
+        }
+        if let option::Option::Some(ch) = raw.slice(from: i, to: i +% (1 as usize)) {
+            let _ = out.append(ch);
+        }
+        i = i +% (1 as usize);
+    }
+    return out;
+}
+
+fn _is_dev_url_char(b: u8) -> bool {
+    if b >= (48 as u8) && b <= (57 as u8) { return true; }
+    if b >= (65 as u8) && b <= (90 as u8) { return true; }
+    if b >= (97 as u8) && b <= (122 as u8) { return true; }
+    return b == (45 as u8) || b == (46 as u8) || b == (47 as u8) || b == (58 as u8) || b == (95 as u8);
+}
+
+fn _extract_prefix_url(s: str, prefix: str) -> text::Text {
+    guard let option::Option::Some(pos) = s.find(prefix) else { return text::from_str(""); };
+    var end: usize = pos +% prefix.count();
+    while end < s.count() {
+        let ok: bool = match s.byte_at(end) {
+            option::Option::Some(b) => _is_dev_url_char(b),
+            option::Option::None => false,
+        };
+        if !ok { break; }
+        end = end +% (1 as usize);
+    }
+    if let option::Option::Some(u) = s.slice(from: pos, to: end) {
+        return text::from_str(u);
+    }
+    return text::from_str("");
+}
+
+fn extract_dev_url(raw_line: str) -> text::Text {
+    let clean: text::Text = strip_ansi(raw_line);
+    let s: str = clean.view();
+    let u1: text::Text = _extract_prefix_url(s, "http://localhost:");
+    if !u1.is_empty() { return u1; }
+    let u2: text::Text = _extract_prefix_url(s, "http://127.0.0.1:");
+    if !u2.is_empty() { return u2; }
+    return text::from_str("");
+}
+
+fn is_build_error_line(raw_line: str) -> bool {
+    let clean: text::Text = strip_ansi(raw_line);
+    let low: text::Text = clean.lowercased();
+    let s: str = low.view();
+    return s.contains("syntaxerror")
+        || s.contains("referenceerror")
+        || s.contains("failed to resolve")
+        || s.contains("internal server error")
+        || s.contains("transform failed")
+        || s.contains("build failed")
+        || s.contains("error ts")
+        || s.contains("module not found")
+        || s.contains("cannot find module")
+        || s.contains("parse error")
+        || s.contains("error:") && (s.contains("vite") || s.contains("esbuild") || s.contains("jsx") || s.contains("tsx"));
+}
+
+// ───────────────────────────── background supervisor ─────────────────────────────
+
+enum _DevCmd {
+    Start(text::Text),
+    Stop,
+    Shutdown,
+}
+
+enum _DevUiEv {
+    Status(ServerStatus, text::Text, text::Text), // status, cwd, detail
+    Ready(text::Text, text::Text),                // cwd, url
+    BuildError(text::Text),                       // error line
+    ClearError,
+}
+
+struct _StreamArgs {
+    lines: line_reader::LineReader,
+    cwd: text::Text,
+    ui_tx: channel::Channel[_DevUiEv],
+    is_stderr: bool,
+}
+
+impl _StreamArgs: Send {}
+
+struct _WorkerArgs {
+    cmd_rx: channel::Channel[_DevCmd],
+    ui_tx: channel::Channel[_DevUiEv],
+}
+
+impl _WorkerArgs: Send {}
+
+struct _DevState {
+    started: bool,
+    status: ServerStatus,
+    cwd: text::Text,
+    url: text::Text,
+    detail: text::Text,
+    build_error: text::Text,
+    cmd_tx: vec::Vec[channel::Channel[_DevCmd]],
+    ui_rx: vec::Vec[channel::Channel[_DevUiEv]],
+    workers: vec::Vec[thread::JoinHandle[i32]],
+    hop: services::CoalescedHop,
+    signal: events::Signal[DevServerChange],
+}
+
+static _LIVE: bool = false;
+static _STATE: _DevState = #zero::[_DevState]();
+
+fn _ensure() {
+    if !_LIVE {
+        _STATE = _DevState {
+            started: false,
+            status: ServerStatus::Stopped,
+            cwd: text::from_str(""),
+            url: text::from_str(""),
+            detail: text::from_str(""),
+            build_error: text::from_str(""),
+            cmd_tx: vec::new::[channel::Channel[_DevCmd]](),
+            ui_rx: vec::new::[channel::Channel[_DevUiEv]](),
+            workers: vec::new::[thread::JoinHandle[i32]](),
+            hop: services::CoalescedHop::new(_drain_on_main),
+            signal: events::Signal[DevServerChange]::new(),
+        };
+        _LIVE = true;
+    }
+}
+
+fn _post_ui(ui_tx: channel::Channel[_DevUiEv], take ev: _DevUiEv) {
+    let _ = ui_tx.send(ev);
+    if _LIVE && services::has_main_hop() {
+        let _s: bool = _STATE.hop.schedule();
+    }
+}
+
+fn _drain_on_main(_ctx: *u8) {
+    if !_LIVE { return; }
+    guard let option::Option::Some(rxp) = _STATE.ui_rx.at_ptr(0 as usize) else { return; };
+    var any: bool = false;
+    var url_changed: bool = false;
+    var err_changed: bool = false;
+    loop {
+        match (*rxp).try_receive() {
+            channel::TryReceiveResult::Value(ev) => {
+                any = true;
+                match ev {
+                    _DevUiEv::Status(st, cwd, det) => {
+                        _STATE.status = st;
+                        if !cwd.is_empty() || st == ServerStatus::Stopped {
+                            _STATE.cwd = cwd;
+                        }
+                        _STATE.detail = det;
+                        if st == ServerStatus::Stopped {
+                            _STATE.url = text::from_str("");
+                            _STATE.build_error = text::from_str("");
+                            url_changed = true;
+                            err_changed = true;
+                        }
+                    }
+                    _DevUiEv::Ready(cwd, url) => {
+                        _STATE.status = ServerStatus::Running;
+                        _STATE.cwd = cwd;
+                        if !_STATE.url.equals(url.view()) {
+                            _STATE.url = url;
+                            url_changed = true;
+                        }
+                        _STATE.detail = text::from_str("Running");
+                    }
+                    _DevUiEv::BuildError(line) => {
+                        if _STATE.build_error.is_empty() {
+                            _STATE.build_error = line;
+                        } else if _STATE.build_error.count() < (2400 as usize) {
+                            let _ = _STATE.build_error.append("\n${line.view()}");
+                        }
+                        err_changed = true;
+                    }
+                    _DevUiEv::ClearError => {
+                        if !_STATE.build_error.is_empty() {
+                            _STATE.build_error = text::from_str("");
+                            err_changed = true;
+                        }
+                    }
+                }
+            }
+            channel::TryReceiveResult::Empty => { break; }
+            channel::TryReceiveResult::Closed => { break; }
+        }
+    }
+    if any {
+        _STATE.signal.emit(DevServerChange {
+            status: _STATE.status,
+            url_changed: url_changed,
+            error_changed: err_changed,
+        });
+    }
+}
+
+fn _stream_reader_main(take args: _StreamArgs) -> i32 {
+    var a: _StreamArgs = args;
+    var reported_url: bool = false;
+    loop {
+        guard let option::Option::Some(raw) = a.lines.read_line() else { break; };
+        let clean: text::Text = strip_ansi(raw);
+        let trimmed: str = clean.view().trim();
+        if trimmed.is_empty() { continue; }
+        if !reported_url {
+            let u: text::Text = extract_dev_url(trimmed);
+            if !u.is_empty() {
+                reported_url = true;
+                _post_ui(a.ui_tx, _DevUiEv::Ready(a.cwd.clone(), u));
+            }
+        }
+        if trimmed.contains("hmr update") || trimmed.contains("page reload") || trimmed.contains("ready in ") {
+            _post_ui(a.ui_tx, _DevUiEv::ClearError);
+        } else if is_build_error_line(trimmed) {
+            _post_ui(a.ui_tx, _DevUiEv::BuildError(text::from_str(trimmed)));
+        }
+    }
+    return 0 as i32;
+}
+
+fn _wait_port_ready(port: u16, max_tries: i32 = 40 as i32) {
+    var i: i32 = 0 as i32;
+    while i < max_tries {
+        match net::connect_tcp("127.0.0.1", port) {
+            result::Result::Ok(_s) => { return; }
+            result::Result::Err(_) => {}
+        }
+        time::sleep(50 as u64).wait();
+        i = i +% (1 as i32);
+    }
+}
+
+fn _stop_children(ref kids: vec::Vec[process::Child]) {
+    var i: usize = 0 as usize;
+    while i < kids.count() {
+        if let option::Option::Some(kp) = kids.at_ptr(i) {
+            let _t: bool = (*kp).terminate();
+        }
+        i = i +% (1 as usize);
+    }
+    kids.remove_all();
+}
+
+fn _worker_main(take args: _WorkerArgs) -> i32 {
+    var a: _WorkerArgs = args;
+    var kids: vec::Vec[process::Child] = vec::new::[process::Child]();
+    var active_cwd: text::Text = text::from_str("");
+
+    loop {
+        match a.cmd_rx.receive() {
+            channel::ReceiveResult::Value(cmd) => {
+                match cmd {
+                    _DevCmd::Stop => {
+                        _stop_children(kids);
+                        active_cwd = text::from_str("");
+                        _post_ui(a.ui_tx, _DevUiEv::Status(ServerStatus::Stopped, text::from_str(""), text::from_str("")));
+                    }
+                    _DevCmd::Shutdown => {
+                        _stop_children(kids);
+                        break;
+                    }
+                    _DevCmd::Start(cwd) => {
+                        if active_cwd.equals(cwd.view()) && kids.count() > (0 as usize) {
+                            continue;
+                        }
+                        _stop_children(kids);
+                        active_cwd = text::from_str("");
+                        let kind: ServerKind = detect_server_kind(cwd.view());
+                        if kind == ServerKind::None {
+                            _post_ui(a.ui_tx, _DevUiEv::Status(ServerStatus::Stopped, text::from_str(""), text::from_str("")));
+                            continue;
+                        }
+                        _post_ui(a.ui_tx, _DevUiEv::ClearError);
+                        match kind {
+                            ServerKind::StaticHtml => {
+                                let port: u16 = pick_free_port(4200 as u16, 4299 as u16);
+                                var argv: vec::Vec[text::Text] = vec::new::[text::Text]();
+                                let _ = argv.append(text::from_str("/usr/bin/python3"));
+                                let _ = argv.append(text::from_str("-m"));
+                                let _ = argv.append(text::from_str("http.server"));
+                                let _ = argv.append("${port}");
+                                let _ = argv.append(text::from_str("--bind"));
+                                let _ = argv.append(text::from_str("127.0.0.1"));
+                                _post_ui(a.ui_tx, _DevUiEv::Status(ServerStatus::Starting, cwd.clone(), text::from_str("Starting preview server…")));
+                                if let option::Option::Some(ch) = process::spawn(argv, cwd: cwd.view()) {
+                                    var child: process::Child = ch;
+                                    let out_l: line_reader::LineReader = child.take_stdout_lines();
+                                    let err_l: line_reader::LineReader = child.take_stderr_lines();
+                                    let _h1 = thread::spawn_with::[_StreamArgs, i32](
+                                        _StreamArgs { lines: out_l, cwd: cwd.clone(), ui_tx: a.ui_tx.clone(), is_stderr: false },
+                                        _stream_reader_main,
+                                    );
+                                    let _h2 = thread::spawn_with::[_StreamArgs, i32](
+                                        _StreamArgs { lines: err_l, cwd: cwd.clone(), ui_tx: a.ui_tx.clone(), is_stderr: true },
+                                        _stream_reader_main,
+                                    );
+                                    let _ = kids.append(child);
+                                    active_cwd = cwd.clone();
+                                    _wait_port_ready(port);
+                                    let url: text::Text = "http://127.0.0.1:${port}";
+                                    _post_ui(a.ui_tx, _DevUiEv::Ready(cwd, url));
+                                } else {
+                                    _post_ui(a.ui_tx, _DevUiEv::Status(ServerStatus::Failed, cwd, text::from_str("Could not start local preview server")));
+                                }
+                            }
+                            ServerKind::NodeDev => {
+                                let nm_p: text::Text = path::join(base: cwd.view(), child: "node_modules");
+                                let bun_opt: option::Option[text::Text] = app_builder::find_cli_binary("bun");
+                                let npm_opt: option::Option[text::Text] = app_builder::find_cli_binary("npm");
+                                var runner: text::Text = text::from_str("");
+                                if let option::Option::Some(bp) = bun_opt {
+                                    runner = bp;
+                                } else {
+                                    if let option::Option::Some(np) = npm_opt {
+                                        runner = np;
+                                    }
+                                }
+                                if runner.is_empty() {
+                                    _post_ui(a.ui_tx, _DevUiEv::Status(ServerStatus::Failed, cwd, text::from_str("Install bun or npm to run this dev server")));
+                                    continue;
+                                }
+                                if !fs::is_dir(nm_p.view()) {
+                                    _post_ui(a.ui_tx, _DevUiEv::Status(ServerStatus::Installing, cwd.clone(), text::from_str("Installing dependencies…")));
+                                    let rc: i32 = process::run([runner.view(), "install"], cwd: cwd.view());
+                                    if rc != (0 as i32) {
+                                        _post_ui(a.ui_tx, _DevUiEv::Status(ServerStatus::Failed, cwd, text::from_str("Dependency install failed")));
+                                        continue;
+                                    }
+                                }
+                                let port: u16 = pick_free_port(5173 as u16, 5240 as u16);
+                                var argv: vec::Vec[text::Text] = vec::new::[text::Text]();
+                                let _ = argv.append(runner);
+                                let _ = argv.append(text::from_str("run"));
+                                let _ = argv.append(text::from_str("dev"));
+                                let _ = argv.append(text::from_str("--"));
+                                let _ = argv.append(text::from_str("--port"));
+                                let _ = argv.append("${port}");
+                                let _ = argv.append(text::from_str("--host"));
+                                let _ = argv.append(text::from_str("127.0.0.1"));
+                                _post_ui(a.ui_tx, _DevUiEv::Status(ServerStatus::Starting, cwd.clone(), text::from_str("Starting dev server…")));
+                                if let option::Option::Some(ch) = process::spawn(argv, cwd: cwd.view()) {
+                                    var child: process::Child = ch;
+                                    let out_l: line_reader::LineReader = child.take_stdout_lines();
+                                    let err_l: line_reader::LineReader = child.take_stderr_lines();
+                                    let _h1 = thread::spawn_with::[_StreamArgs, i32](
+                                        _StreamArgs { lines: out_l, cwd: cwd.clone(), ui_tx: a.ui_tx.clone(), is_stderr: false },
+                                        _stream_reader_main,
+                                    );
+                                    let _h2 = thread::spawn_with::[_StreamArgs, i32](
+                                        _StreamArgs { lines: err_l, cwd: cwd.clone(), ui_tx: a.ui_tx.clone(), is_stderr: true },
+                                        _stream_reader_main,
+                                    );
+                                    let _ = kids.append(child);
+                                    active_cwd = cwd;
+                                } else {
+                                    _post_ui(a.ui_tx, _DevUiEv::Status(ServerStatus::Failed, cwd, text::from_str("Failed to spawn dev server")));
+                                }
+                            }
+                            ServerKind::None => {}
+                        }
+                    }
+                }
+            }
+            channel::ReceiveResult::Closed => { break; }
+            channel::ReceiveResult::Cancelled => { break; }
+        }
+    }
+    _stop_children(kids);
+    return 0 as i32;
+}
+
+fn _ensure_worker() {
+    _ensure();
+    if _STATE.started { return; }
+    guard let option::Option::Some(cmd_ch) = channel::new::[_DevCmd]() else { return; };
+    guard let option::Option::Some(ui_ch) = channel::new::[_DevUiEv]() else { return; };
+    let cmd_rx: channel::Channel[_DevCmd] = cmd_ch.clone();
+    let ui_tx: channel::Channel[_DevUiEv] = ui_ch.clone();
+    let _ = _STATE.cmd_tx.append(cmd_ch);
+    let _ = _STATE.ui_rx.append(ui_ch);
+    let handle: thread::JoinHandle[i32] = thread::spawn_with::[_WorkerArgs, i32](
+        _WorkerArgs { cmd_rx: cmd_rx, ui_tx: ui_tx },
+        _worker_main,
+    );
+    let _ = _STATE.workers.append(handle);
+    _STATE.started = true;
+}
+
+fn start_for_project(cwd: str) {
+    _ensure_worker();
+    if let option::Option::Some(txp) = _STATE.cmd_tx.at_ptr(0 as usize) {
+        let _ = (*txp).send(_DevCmd::Start(text::from_str(cwd)));
+    }
+}
+
+fn stop() {
+    if !_LIVE || !_STATE.started { return; }
+    if let option::Option::Some(txp) = _STATE.cmd_tx.at_ptr(0 as usize) {
+        let _ = (*txp).send(_DevCmd::Stop);
+    }
+}
+
+fn shutdown() {
+    if !_LIVE || !_STATE.started { return; }
+    if let option::Option::Some(txp) = _STATE.cmd_tx.at_ptr(0 as usize) {
+        let _ = (*txp).send(_DevCmd::Shutdown);
+    }
+}
+
+fn watch(f: fn(DevServerChange, *u8), ctx: *u8 = 0 as *u8) -> events::SignalSubscription[DevServerChange] {
+    _ensure();
+    return _STATE.signal.on(f, ctx: ctx);
+}
+
+fn status() -> ServerStatus {
+    _ensure();
+    return _STATE.status;
+}
+
+fn current_url() -> text::Text {
+    _ensure();
+    return _STATE.url.clone();
+}
+
+fn current_cwd() -> text::Text {
+    _ensure();
+    return _STATE.cwd.clone();
+}
+
+fn status_detail() -> text::Text {
+    _ensure();
+    return _STATE.detail.clone();
+}
+
+fn build_error() -> text::Text {
+    _ensure();
+    return _STATE.build_error.clone();
+}
+
+fn clear_build_error() {
+    _ensure();
+    if !_STATE.build_error.is_empty() {
+        _STATE.build_error = text::from_str("");
+        _STATE.signal.emit(DevServerChange {
+            status: _STATE.status,
+            url_changed: false,
+            error_changed: true,
+        });
+    }
+}
+
+#[test]
+fn dev_server_parses_ansi_urls_and_build_errors() {
+    assert extract_dev_url("  \x1b[32m➜\x1b[0m  Local:   \x1b[36mhttp://localhost:5173/\x1b[0m").equals("http://localhost:5173/");
+    assert extract_dev_url("Serving HTTP on 127.0.0.1 (http://127.0.0.1:4201/)").equals("http://127.0.0.1:4201/");
+    assert extract_dev_url("Compiled successfully").is_empty();
+
+    assert is_build_error_line("[vite] Internal server error: Failed to resolve import \"./Foo\"");
+    assert is_build_error_line("src/App.tsx(12,4): error TS2322: Type 'string' is not assignable");
+    assert !is_build_error_line("VITE v5.4.10 ready in 182 ms");
+
+    let p: u16 = pick_free_port(4250 as u16, 4299 as u16);
+    assert p >= (4250 as u16) && p <= (4299 as u16);
+}

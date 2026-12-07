@@ -26,6 +26,8 @@ import "stdlib/option" as option;
 import "stdlib/text" as text;
 import "stdlib/vec" as vec;
 
+import "../engine/app_builder" as app_builder;
+import "../engine/dev_server" as dev_server;
 import "../engine/runtime" as engine;
 import "../store/prefs" as prefs;
 import "../store/sessions" as sessions;
@@ -112,6 +114,9 @@ fn _collect_all_items() -> vec::Vec[PaletteItem] {
 
     // 1. Core commands
     _push_action(out, "new_chat", "New Chat", "Start a fresh conversation", shortcut: "⌘N");
+    _push_action(out, "new_app", "New Web App (Builder Mode)", "Scaffold an app with auto live preview and one-click publish");
+    _push_action(out, "toggle_builder", "Toggle App Builder Mode", "Wide live preview layout with auto dev server");
+    _push_action(out, "publish_app", "Publish App…", "Build and deploy active project via Wrangler, Vercel, or Netlify");
     _push_action(out, "new_worktree", "New Worktree Run…", "Create an isolated git worktree + branch", shortcut: "⌘⇧N");
     _push_action(out, "compare_worktrees", "Compare 2× Worktrees", "Run the same prompt in two parallel git worktrees");
     _push_action(out, "add_project", "Add Project Folder…", "Link a folder to your sidebar", shortcut: "⌘O");
@@ -268,6 +273,24 @@ impl CommandPaletteScreen {
                 if id == "new_chat" {
                     let proj: text::Text = sessions::selected_project();
                     engine::new_chat(cwd: proj.view());
+                } else if id == "new_app" {
+                    engine::new_chat(cwd: "");
+                    home_view::enable_app_builder_mode();
+                } else if id == "toggle_builder" {
+                    panels::toggle_builder_mode();
+                    if panels::builder_mode() {
+                        chat_screen::select_tab("browser");
+                        let cwd: text::Text = engine::active_cwd();
+                        if !cwd.is_empty() {
+                            dev_server::start_for_project(cwd.view());
+                        }
+                    }
+                } else if id == "publish_app" {
+                    let cwd: text::Text = engine::active_cwd();
+                    if !cwd.is_empty() {
+                        chat_screen::select_tab("browser");
+                        let _started: bool = app_builder::start_publish(cwd);
+                    }
                 } else if id == "new_worktree" {
                     events::emit(EV_ACTION_WORKTREE);
                 } else if id == "compare_worktrees" {

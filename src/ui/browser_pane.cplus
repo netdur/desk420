@@ -19,6 +19,7 @@ import "facet/text_field" as m_text_field;
 import "facet/vocabulary" as vocab;
 import "facet/web" as m_web;
 import "facet/web_driver" as web_driver;
+import "facet_runtime/runtime" as runtime;
 import "flex_layout/flex_layout" as flex;
 import "json/json" as json;
 import "objc/runtime" as rt;
@@ -32,6 +33,8 @@ import "stdlib/time" as time;
 import "stdlib/vec" as vec;
 import "webkit/webkit" as wk;
 
+import "../engine/app_builder" as app_builder;
+import "../engine/dev_server" as dev_server;
 import "../store/prefs" as prefs;
 import "./panels" as panels;
 import "./style" as style;
@@ -40,7 +43,7 @@ const CONSOLE_CAPTURE_JS: str = "(function(){if(window.__d420_hooked)return;wind
 
 // Interactive DOM element picker mounted in an isolated Shadow-DOM overlay so
 // the user can click any element on a page and drop its selector + context into Grok.
-const ELEMENT_PICKER_JS: str = "(function(){if(window.__d420_picker)return;var on=false,host,sr,box,lbl,prevCur='';function ensure(){if(host&&host.isConnected)return true;var root=document.documentElement||document.body;if(!root)return false;host=document.createElement('div');host.id='__d420_picker_host';host.style.cssText='position:fixed;inset:0;pointer-events:none;z-index:2147483647;margin:0;padding:0;border:0;';sr=host.attachShadow({mode:'open'});var st=document.createElement('style');st.textContent=':host{all:initial;position:fixed;inset:0;pointer-events:none;z-index:2147483647;font-family:-apple-system,BlinkMacSystemFont,system-ui,monospace;}#b{position:fixed;border:2px solid #c9f257;background:rgba(201,242,87,.14);border-radius:4px;box-shadow:0 0 0 2px rgba(17,19,21,.55);display:none;box-sizing:border-box;}#l{position:fixed;background:#111315;color:#c9f257;border:1px solid rgba(201,242,87,.65);font-size:11px;font-weight:600;padding:2px 7px;border-radius:5px;white-space:nowrap;display:none;box-shadow:0 4px 12px rgba(0,0,0,.4);}';sr.appendChild(st);box=document.createElement('div');box.id='b';lbl=document.createElement('div');lbl.id='l';sr.appendChild(box);sr.appendChild(lbl);root.appendChild(host);return true;}function cssEsc(s){return String(s).replace(/([^a-zA-Z0-9_-])/g,'\\\\$1');}function selectorFor(el){if(!el||el.nodeType!==1)return '';if(el.id)return '#'+cssEsc(el.id);var parts=[];var cur=el;while(cur&&cur.nodeType===1&&parts.length<4){var p=cur.tagName.toLowerCase();if(cur.id){parts.unshift('#'+cssEsc(cur.id));break;}var cls=(typeof cur.className==='string'?cur.className:'').trim().split(/\\s+/).filter(Boolean).slice(0,2);if(cls.length){p+='.'+cls.map(cssEsc).join('.');}var sibs=cur.parentElement?Array.prototype.filter.call(cur.parentElement.children,function(c){return c.tagName===cur.tagName;}):[];if(sibs.length>1){p+=':nth-of-type('+(sibs.indexOf(cur)+1)+')';}parts.unshift(p);if(cur.tagName==='BODY'||cur.tagName==='HTML')break;cur=cur.parentElement;}return parts.join(' > ');}function shortTag(el){var s=el.tagName.toLowerCase();if(el.id)s+='#'+el.id;else{var c=(typeof el.className==='string'?el.className:'').trim().split(/\\s+/).filter(Boolean)[0];if(c)s+='.'+c;}return s;}function onMove(e){if(!on||!ensure())return;var el=document.elementFromPoint(e.clientX,e.clientY);if(!el||el.id==='__d420_picker_host'||el.id==='__d420_hud_host')return;var r=el.getBoundingClientRect();box.style.display='block';box.style.left=r.left+'px';box.style.top=r.top+'px';box.style.width=r.width+'px';box.style.height=r.height+'px';lbl.textContent='<'+shortTag(el)+'> '+Math.round(r.width)+'x'+Math.round(r.height);lbl.style.display='block';var ly=r.top>=26?r.top-24:Math.min(window.innerHeight-24,r.bottom+4);lbl.style.left=Math.max(4,Math.min(window.innerWidth-180,r.left))+'px';lbl.style.top=Math.max(4,ly)+'px';}function onClick(e){if(!on)return;e.preventDefault();e.stopPropagation();e.stopImmediatePropagation();var el=document.elementFromPoint(e.clientX,e.clientY);stop();if(!el)return;var r=el.getBoundingClientRect();var txt=(el.innerText||el.textContent||'').replace(/\\s+/g,' ').trim().slice(0,120);var html=(el.outerHTML||'').replace(/\\s+/g,' ').trim().slice(0,280);window.__d420_picked=JSON.stringify({url:location.href,selector:selectorFor(el),tag:el.tagName.toLowerCase(),text:txt,width:Math.round(r.width),height:Math.round(r.height),html:html});}function onKey(e){if(!on)return;if(e.key==='Escape'){e.preventDefault();e.stopPropagation();stop();window.__d420_picked='__CANCELLED__';}}function start(){if(on)return;on=true;window.__d420_picked='';ensure();prevCur=document.documentElement.style.cursor||'';document.documentElement.style.cursor='crosshair';window.addEventListener('mousemove',onMove,true);window.addEventListener('click',onClick,true);window.addEventListener('keydown',onKey,true);}function stop(){if(!on)return;on=false;document.documentElement.style.cursor=prevCur;window.removeEventListener('mousemove',onMove,true);window.removeEventListener('click',onClick,true);window.removeEventListener('keydown',onKey,true);if(box)box.style.display='none';if(lbl)lbl.style.display='none';}function poll(){var v=window.__d420_picked||'';if(v)window.__d420_picked='';return v;}window.__d420_picker={start:start,stop:stop,active:function(){return on;},poll:poll};})();";
+const ELEMENT_PICKER_JS: str = "(function(){if(window.__d420_picker)return;var on=false,host,sr,box,lbl,prevCur='';function ensure(){if(host&&host.isConnected)return true;var root=document.documentElement||document.body;if(!root)return false;host=document.createElement('div');host.id='__d420_picker_host';host.style.cssText='position:fixed;inset:0;pointer-events:none;z-index:2147483647;margin:0;padding:0;border:0;';sr=host.attachShadow({mode:'open'});var st=document.createElement('style');st.textContent=':host{all:initial;position:fixed;inset:0;pointer-events:none;z-index:2147483647;font-family:-apple-system,BlinkMacSystemFont,system-ui,monospace;}#b{position:fixed;border:2px solid #c9f257;background:rgba(201,242,87,.14);border-radius:4px;box-shadow:0 0 0 2px rgba(17,19,21,.55);display:none;box-sizing:border-box;}#l{position:fixed;background:#111315;color:#c9f257;border:1px solid rgba(201,242,87,.65);font-size:11px;font-weight:600;padding:2px 7px;border-radius:5px;white-space:nowrap;display:none;box-shadow:0 4px 12px rgba(0,0,0,.4);}';sr.appendChild(st);box=document.createElement('div');box.id='b';lbl=document.createElement('div');lbl.id='l';sr.appendChild(box);sr.appendChild(lbl);root.appendChild(host);return true;}function cssEsc(s){return String(s).replace(/([^a-zA-Z0-9_-])/g,'\\\\$1');}function selectorFor(el){if(!el||el.nodeType!==1)return '';if(el.id)return '#'+cssEsc(el.id);var parts=[];var cur=el;while(cur&&cur.nodeType===1&&parts.length<4){var p=cur.tagName.toLowerCase();if(cur.id){parts.unshift('#'+cssEsc(cur.id));break;}var cls=(typeof cur.className==='string'?cur.className:'').trim().split(/\\s+/).filter(Boolean).slice(0,2);if(cls.length){p+='.'+cls.map(cssEsc).join('.');}var sibs=cur.parentElement?Array.prototype.filter.call(cur.parentElement.children,function(c){return c.tagName===cur.tagName;}):[];if(sibs.length>1){p+=':nth-of-type('+(sibs.indexOf(cur)+1)+')';}parts.unshift(p);if(cur.tagName==='BODY'||cur.tagName==='HTML')break;cur=cur.parentElement;}return parts.join(' > ');}function shortTag(el){var s=el.tagName.toLowerCase();if(el.id)s+='#'+el.id;else{var c=(typeof el.className==='string'?el.className:'').trim().split(/\\s+/).filter(Boolean)[0];if(c)s+='.'+c;}return s;}function onMove(e){if(!on||!ensure())return;var el=document.elementFromPoint(e.clientX,e.clientY);if(!el||el.id==='__d420_picker_host'||el.id==='__d420_hud_host')return;var r=el.getBoundingClientRect();box.style.display='block';box.style.left=r.left+'px';box.style.top=r.top+'px';box.style.width=r.width+'px';box.style.height=r.height+'px';lbl.textContent='<'+shortTag(el)+'> '+Math.round(r.width)+'x'+Math.round(r.height);lbl.style.display='block';var ly=r.top>=26?r.top-24:Math.min(window.innerHeight-24,r.bottom+4);lbl.style.left=Math.max(4,Math.min(window.innerWidth-180,r.left))+'px';lbl.style.top=Math.max(4,ly)+'px';}function onClick(e){if(!on)return;e.preventDefault();e.stopPropagation();e.stopImmediatePropagation();var el=document.elementFromPoint(e.clientX,e.clientY);stop();if(!el)return;var r=el.getBoundingClientRect();var cs=window.getComputedStyle?window.getComputedStyle(el):null;var sty=cs?('font '+cs.fontSize+' · color '+cs.color+' · bg '+cs.backgroundColor+' · pad '+cs.padding+' · radius '+cs.borderRadius):'';var txt=(el.innerText||el.textContent||'').replace(/\\s+/g,' ').trim().slice(0,120);var html=(el.outerHTML||'').replace(/\\s+/g,' ').trim().slice(0,280);window.__d420_picked=JSON.stringify({url:location.href,selector:selectorFor(el),tag:el.tagName.toLowerCase(),text:txt,style:sty,width:Math.round(r.width),height:Math.round(r.height),html:html});}function onKey(e){if(!on)return;if(e.key==='Escape'){e.preventDefault();e.stopPropagation();stop();window.__d420_picked='__CANCELLED__';}}function start(){if(on)return;on=true;window.__d420_picked='';ensure();prevCur=document.documentElement.style.cursor||'';document.documentElement.style.cursor='crosshair';window.addEventListener('mousemove',onMove,true);window.addEventListener('click',onClick,true);window.addEventListener('keydown',onKey,true);}function stop(){if(!on)return;on=false;document.documentElement.style.cursor=prevCur;window.removeEventListener('mousemove',onMove,true);window.removeEventListener('click',onClick,true);window.removeEventListener('keydown',onKey,true);if(box)box.style.display='none';if(lbl)lbl.style.display='none';}function poll(){var v=window.__d420_picked||'';if(v)window.__d420_picked='';return v;}window.__d420_picker={start:start,stop:stop,active:function(){return on;},poll:poll};})();";
 
 // Isolated Shadow-DOM visual HUD mounted on `document.documentElement` (outside
 // `document.body`) so page CSS never interferes, clicks pass through, and
@@ -130,12 +133,19 @@ fn _tab_label_for(title: str, url: str) -> text::Text {
 
 // Module-private browser state so MCP tools, deep links, and chat cards can
 // drive tabs safely on the main thread without holding a raw `*BrowserPane`.
+enum ViewportPreset {
+    Desktop,
+    Tablet,
+    Mobile,
+}
+
 struct _BrowserState {
     mounted: bool,
     next_tab_id: u64,
     tabs: vec::Vec[BrowserTab],
     active_tab: usize,
     foreground_session: text::Text,
+    active_cwd: text::Text,
     session_focus: vec::Vec[_SessionTabFocus],
     history: vec::Vec[HistoryEntry],
     history_loaded: bool,
@@ -143,6 +153,10 @@ struct _BrowserState {
     history_path_override: text::Text,
     pick_mode: bool,
     error_count: i64,
+    viewport: ViewportPreset,
+    agent_viewport_active: bool,
+    publish_banner: text::Text,
+    publish_live_url: text::Text,
     pending_composer_payload: text::Text,
     poll_timer: services::Cancellable,
 }
@@ -175,6 +189,7 @@ fn _ensure_state() {
             tabs: init_tabs,
             active_tab: 0 as usize,
             foreground_session: text::from_str(""),
+            active_cwd: text::from_str(""),
             session_focus: vec::new::[_SessionTabFocus](),
             history: vec::new::[HistoryEntry](),
             history_loaded: false,
@@ -182,6 +197,10 @@ fn _ensure_state() {
             history_path_override: text::from_str(""),
             pick_mode: false,
             error_count: 0 as i64,
+            viewport: ViewportPreset::Desktop,
+            agent_viewport_active: false,
+            publish_banner: text::from_str(""),
+            publish_live_url: text::from_str(""),
             pending_composer_payload: text::from_str(""),
             poll_timer: services::Cancellable::none(),
         };
@@ -211,6 +230,7 @@ fn format_picked_element_prompt(raw_json: str) -> text::Text {
     let sel: text::Text = v.field_str("selector", "");
     let tag: text::Text = v.field_str("tag", "element");
     let txt: text::Text = v.field_str("text", "");
+    let sty: text::Text = v.field_str("style", "");
     let html: text::Text = v.field_str("html", "");
     let w: i64 = v.field_number("width", 0.0f64) as i64;
     let h: i64 = v.field_number("height", 0.0f64) as i64;
@@ -223,6 +243,9 @@ fn format_picked_element_prompt(raw_json: str) -> text::Text {
         let _ = out.append("- Selector: `<${tag.view()}>` (`${sel.view()}`) · ${w}×${h}px\n");
     } else {
         let _ = out.append("- Element: `<${tag.view()}>` · ${w}×${h}px\n");
+    }
+    if !sty.is_empty() {
+        let _ = out.append("- Style: ${sty.view()}\n");
     }
     if !txt.is_empty() {
         let _ = out.append("- Text: \"${txt.view()}\"\n");
@@ -689,6 +712,8 @@ fn _mount_web_for_tab(tab_id: u64) {
         on_navigating: _on_web_navigating,
         on_navigated: _on_web_navigated,
     );
+    wnode.set_width_percent(100.0f64);
+    wnode.set_height_percent(100.0f64);
     wnode.set_grow(1.0f64);
     wnode.set_shrink(1.0f64);
     let _ok: bool = mount::add_child(stage, wnode);
@@ -806,6 +831,8 @@ fn _sync_view() {
         _STATE.error_count = 0 as i64;
     }
     _sync_error_badge();
+    _sync_builder_bar();
+    _apply_viewport_to_active_tab();
 
     // Persistent logins & history indicator + collapsible history drawer
     let persist_on: bool = prefs::browser_persist();
@@ -1056,8 +1083,127 @@ fn _session_tabs_json(sid: str) -> text::Text {
     return json::Value::array(items).to_text();
 }
 
+fn _apply_viewport_to_active_tab() {
+    _ensure_state();
+    if _STATE.agent_viewport_active { return; }
+    guard let option::Option::Some(tid) = _active_tab_id() else { return; };
+    let wk: text::Text = _web_key(tid);
+    guard let option::Option::Some(w) = m_web::find(wk.view()) else { return; };
+    let wn: *core::Node = w.node();
+    if wn.is_null() { return; }
+    match _STATE.viewport {
+        ViewportPreset::Desktop => {
+            core::set_width_percent(wn, 100.0f64);
+            core::set_height_percent(wn, 100.0f64);
+            core::set_grow(wn, 1.0f64);
+        }
+        ViewportPreset::Tablet => {
+            core::set_width(wn, 768.0f64);
+            core::set_height_percent(wn, 100.0f64);
+            core::set_grow(wn, 0.0f64);
+        }
+        ViewportPreset::Mobile => {
+            core::set_width(wn, 390.0f64);
+            core::set_height_percent(wn, 100.0f64);
+            core::set_grow(wn, 0.0f64);
+        }
+    }
+    if let option::Option::Some(st) = mount::find("web:stage") {
+        core::relayout(st);
+    }
+}
+
+fn _sync_builder_bar() {
+    _ensure_state();
+    let cwd: text::Text = _STATE.active_cwd.clone();
+    let can_serve: bool = dev_server::detect_server_kind(cwd.view()) != dev_server::ServerKind::None;
+    let ds: dev_server::ServerStatus = dev_server::status();
+    let ds_running: bool = ds == dev_server::ServerStatus::Running;
+    let ds_busy: bool = ds == dev_server::ServerStatus::Starting || ds == dev_server::ServerStatus::Installing;
+    let ds_url: text::Text = dev_server::current_url();
+    let ds_err: text::Text = dev_server::build_error();
+
+    let det: text::Text = dev_server::status_detail();
+    let srv_lbl: text::Text = if ds_running && !ds_url.is_empty() {
+        var port_tag: text::Text = text::from_str("Live");
+        if let option::Option::Some(col) = ds_url.view().find("://") {
+            let after: usize = col +% (3 as usize);
+            if let option::Option::Some(rest) = ds_url.view().slice(from: after, to: ds_url.count()) {
+                if let option::Option::Some(pcol) = rest.find(":") {
+                    if let option::Option::Some(ps) = rest.slice(from: pcol, to: rest.count()) {
+                        port_tag = "Live ${ps}";
+                    }
+                }
+            }
+        }
+        port_tag
+    } else if ds_busy {
+        if det.is_empty() { text::from_str("Starting…") } else { det.clone() }
+    } else {
+        text::from_str("Run preview")
+    };
+    if let option::Option::Some(sb) = m_text_button::find("web:dev_btn") {
+        let _sb: m_text_button::TextButton = sb
+            .set_title(srv_lbl.view())
+            .set_text_color(if ds_running { style::lime_text() } else { style::ink() });
+    }
+    if let option::Option::Some(sn) = mount::find("web:dev_btn") {
+        core::set_background_color(sn, if ds_running { style::lime_wash() } else { style::chip() });
+    }
+    style::show("web:dev_btn", can_serve || ds_running || ds_busy);
+
+    style::show("web:build_err_btn", !ds_err.is_empty());
+
+    // Viewport toggle highlights
+    let vp: ViewportPreset = _STATE.viewport;
+    if let option::Option::Some(sym) = m_symbol::find("web:vp_desktop:sym") {
+        let _s: m_symbol::Symbol = sym.set_color(if vp == ViewportPreset::Desktop { style::lime_text() } else { style::muted() });
+    }
+    if let option::Option::Some(n) = mount::find("web:vp_desktop") {
+        core::set_background_color(n, if vp == ViewportPreset::Desktop { style::lime_wash() } else { vocab::Color::clear() });
+    }
+    if let option::Option::Some(sym) = m_symbol::find("web:vp_tablet:sym") {
+        let _s: m_symbol::Symbol = sym.set_color(if vp == ViewportPreset::Tablet { style::lime_text() } else { style::muted() });
+    }
+    if let option::Option::Some(n) = mount::find("web:vp_tablet") {
+        core::set_background_color(n, if vp == ViewportPreset::Tablet { style::lime_wash() } else { vocab::Color::clear() });
+    }
+    if let option::Option::Some(sym) = m_symbol::find("web:vp_mobile:sym") {
+        let _s: m_symbol::Symbol = sym.set_color(if vp == ViewportPreset::Mobile { style::lime_text() } else { style::muted() });
+    }
+    if let option::Option::Some(n) = mount::find("web:vp_mobile") {
+        core::set_background_color(n, if vp == ViewportPreset::Mobile { style::lime_wash() } else { vocab::Color::clear() });
+    }
+
+    // Builder wide-layout mode toggle
+    let bm: bool = panels::builder_mode();
+    if let option::Option::Some(sym) = m_symbol::find("web:builder_btn:sym") {
+        let _s: m_symbol::Symbol = sym.set_color(if bm { style::lime_text() } else { style::muted() });
+    }
+    if let option::Option::Some(n) = mount::find("web:builder_btn") {
+        core::set_background_color(n, if bm { style::lime_wash() } else { vocab::Color::clear() });
+    }
+
+    // Publish button
+    let pub_busy: bool = app_builder::publish_in_flight();
+    if let option::Option::Some(pb) = m_text_button::find("web:publish_btn") {
+        let _pb: m_text_button::TextButton = pb.set_title(if pub_busy { "Publishing…" } else { "Publish" });
+    }
+    style::show("web:publish_btn", can_serve || !cwd.contains(".desk420/chats") && !cwd.is_empty());
+
+    // Publish result banner
+    let has_pub_banner: bool = !_STATE.publish_banner.is_empty();
+    if has_pub_banner {
+        style::set_label("web:pub_label", _STATE.publish_banner.view());
+    }
+    style::show("web:pub_open", has_pub_banner && !_STATE.publish_live_url.is_empty());
+    style::show("web:pub_bar", has_pub_banner);
+}
+
 struct BrowserPane {
     persist_sub: events::Subscription,
+    dev_sub: events::SignalSubscription[dev_server::DevServerChange],
+    pub_sub: events::SignalSubscription[u64],
 }
 
 impl BrowserPane {
@@ -1065,6 +1211,8 @@ impl BrowserPane {
         _ensure_state();
         return BrowserPane {
             persist_sub: events::Subscription::none(),
+            dev_sub: events::SignalSubscription[dev_server::DevServerChange]::none(),
+            pub_sub: events::SignalSubscription[u64]::none(),
         };
     }
 
@@ -1223,6 +1371,102 @@ impl BrowserPane {
                     .height(44.0f64)
                     .shrink(0.0f64)
                     .padding_edge(flex::Edge::Horizontal, 10.0f64)
+
+                // App Builder bar: dev server, Desktop/Tablet/Mobile viewports, Builder focus, Publish
+                hstack(key: "web:builder_bar") {
+                    text_button("Run preview", key: "web:dev_btn",
+                    font_size: 11.0f64,
+                    font_weight: vocab::FontWeight::Medium,
+                    text_color: style::ink(),
+                    bordered: false,
+                    corner_radius: vocab::Corners::all(6.0f64),
+                    on_click: this.on_toggle_dev_server)
+                        .padding_edge(flex::Edge::Horizontal, 8.0f64)
+                        .padding_edge(flex::Edge::Vertical, 4.0f64)
+                        .set_background_color(style::chip())
+                        .set_tooltip("Start or stop the managed local dev server")
+                        .shrink(1.0f64)
+                    text_button("Fix build error", key: "web:build_err_btn",
+                    font_size: 11.0f64,
+                    font_weight: vocab::FontWeight::Semibold,
+                    text_color: style::danger(),
+                    bordered: false,
+                    corner_radius: vocab::Corners::all(6.0f64),
+                    on_click: this.on_fix_build_error)
+                        .padding_edge(flex::Edge::Horizontal, 8.0f64)
+                        .padding_edge(flex::Edge::Vertical, 4.0f64)
+                        .set_background_color(style::danger_wash())
+                        .set_tooltip("Send dev-server build error straight to Grok")
+                        .shrink(0.0f64)
+                    spacer().grow(1.0f64)
+                    style::circle_icon(icons::desktop_mac, "web:vp_desktop",
+                    title: "Desktop viewport (100%)",
+                    size: 24.0f64, icon_size: 14.5f64,
+                    color: style::lime_text(),
+                    on_click: this.on_vp_desktop)
+                    style::circle_icon(icons::tablet_mac, "web:vp_tablet",
+                    title: "Tablet viewport (768px)",
+                    size: 24.0f64, icon_size: 14.5f64,
+                    color: style::muted(),
+                    on_click: this.on_vp_tablet)
+                    style::circle_icon(icons::phone_iphone, "web:vp_mobile",
+                    title: "Mobile viewport (390px)",
+                    size: 24.0f64, icon_size: 14.5f64,
+                    color: style::muted(),
+                    on_click: this.on_vp_mobile)
+                    style::circle_icon(icons::design_services, "web:builder_btn",
+                    title: "Toggle wide Builder Mode layout",
+                    size: 24.0f64, icon_size: 14.5f64,
+                    color: style::muted(),
+                    on_click: this.on_toggle_builder_mode)
+                    text_button("Publish", key: "web:publish_btn",
+                    font_size: 11.0f64,
+                    font_weight: vocab::FontWeight::Semibold,
+                    text_color: style::on_lime(),
+                    bordered: false,
+                    corner_radius: vocab::Corners::all(6.0f64),
+                    on_click: this.on_publish)
+                        .padding_edge(flex::Edge::Horizontal, 9.0f64)
+                        .padding_edge(flex::Edge::Vertical, 4.0f64)
+                        .set_background_color(style::lime())
+                        .set_tooltip("Build and publish live via Wrangler, Vercel, or Netlify CLI")
+                        .shrink(0.0f64)
+                }
+                .align(flex::Align::Center)
+                    .gap(5.0f64)
+                    .height(34.0f64)
+                    .shrink(0.0f64)
+                    .padding_edge(flex::Edge::Horizontal, 10.0f64)
+
+                hstack(key: "web:pub_bar") {
+                    style::dot(7.0f64, style::ok_green())
+                    label("", key: "web:pub_label",
+                    font_size: 11.5f64,
+                    font_weight: vocab::FontWeight::Medium,
+                    text_color: style::ink(),
+                    line_break: vocab::LineBreak::TailTruncation,
+                    max_lines: 2 as i64)
+                        .grow(1.0f64)
+                        .shrink(1.0f64)
+                    text_button("Open", key: "web:pub_open",
+                    font_size: 11.5f64,
+                    font_weight: vocab::FontWeight::Semibold,
+                    text_color: style::lime_text(),
+                    bordered: false,
+                    on_click: this.on_pub_open)
+                        .shrink(0.0f64)
+                    style::circle_icon(icons::close, "web:pub_dismiss",
+                    title: "Dismiss",
+                    size: 20.0f64, icon_size: 12.5f64,
+                    color: style::muted(),
+                    on_click: this.on_pub_dismiss)
+                }
+                .align(flex::Align::Center)
+                    .gap(8.0f64)
+                    .shrink(0.0f64)
+                    .padding_edge(flex::Edge::Horizontal, 12.0f64)
+                    .padding_edge(flex::Edge::Vertical, 6.0f64)
+                    .set_background_color(style::card())
                 style::rule()
 
                 // Collapsible browsing history & saved-session drawer
@@ -1368,7 +1612,8 @@ impl BrowserPane {
 
                 // Dedicated host for per-tab non-persistent WKWebViews (`web:view:<id>`).
                 column(key: "web:stage") {}
-                .grow(1.0f64)
+                .align(flex::Align::Center)
+                    .grow(1.0f64)
                     .shrink(1.0f64)
             }
             .grow(1.0f64)
@@ -1380,6 +1625,8 @@ impl BrowserPane {
         _ensure_state();
         _STATE.mounted = true;
         this.persist_sub = events::on(EV_BROWSER_PERSIST_CHANGED, this.on_persist_changed_ev);
+        this.dev_sub = dev_server::watch(this.on_dev_server_changed);
+        this.pub_sub = app_builder::watch_publish(this.on_publish_done);
         var i: usize = 0 as usize;
         while i < _STATE.tabs.count() {
             if let option::Option::Some(tp) = _STATE.tabs.at_ptr(i) {
@@ -1399,6 +1646,118 @@ impl BrowserPane {
         _STATE.pick_mode = false;
         _STATE.poll_timer.cancel();
         this.persist_sub = events::Subscription::none();
+        this.dev_sub = events::SignalSubscription[dev_server::DevServerChange]::none();
+        this.pub_sub = events::SignalSubscription[u64]::none();
+    }
+
+    fn on_dev_server_changed(ref this, ev: dev_server::DevServerChange) {
+        if ev.url_changed {
+            let u: text::Text = dev_server::current_url();
+            if !u.is_empty() {
+                open_in_browser(u.view());
+            }
+        }
+        _sync_builder_bar();
+    }
+
+    fn on_publish_done(ref this, _ep: u64) {
+        _ensure_state();
+        let res: app_builder::PublishOutcome = app_builder::last_publish_outcome();
+        _STATE.publish_banner = res.message.clone();
+        _STATE.publish_live_url = res.url.clone();
+        if res.ok && !res.url.is_empty() {
+            let _ok: bool = runtime::copy_text(res.url.view());
+            _STATE.publish_banner = "Live at ${res.url.view()} (copied!)";
+        }
+        _sync_builder_bar();
+    }
+
+    fn on_toggle_dev_server(ref this, _sender: *u8) {
+        _ensure_state();
+        let st: dev_server::ServerStatus = dev_server::status();
+        if st == dev_server::ServerStatus::Running || st == dev_server::ServerStatus::Starting || st == dev_server::ServerStatus::Installing {
+            dev_server::stop();
+        } else {
+            let cwd: text::Text = _STATE.active_cwd.clone();
+            if !cwd.is_empty() {
+                dev_server::start_for_project(cwd.view());
+            }
+        }
+        _sync_builder_bar();
+    }
+
+    fn on_fix_build_error(ref this, _sender: *u8) {
+        let err: text::Text = dev_server::build_error();
+        if err.is_empty() { return; }
+        let msg: text::Text = "Fix this dev-server build error:\n```\n${err.view()}\n```\n";
+        dev_server::clear_build_error();
+        _emit_to_composer(msg.view());
+        _sync_builder_bar();
+    }
+
+    fn on_vp_desktop(ref this, _sender: *u8) -> bool {
+        _ensure_state();
+        _STATE.agent_viewport_active = false;
+        _STATE.viewport = ViewportPreset::Desktop;
+        _apply_viewport_to_active_tab();
+        _sync_builder_bar();
+        return true;
+    }
+
+    fn on_vp_tablet(ref this, _sender: *u8) -> bool {
+        _ensure_state();
+        _STATE.agent_viewport_active = false;
+        _STATE.viewport = ViewportPreset::Tablet;
+        _apply_viewport_to_active_tab();
+        _sync_builder_bar();
+        return true;
+    }
+
+    fn on_vp_mobile(ref this, _sender: *u8) -> bool {
+        _ensure_state();
+        _STATE.agent_viewport_active = false;
+        _STATE.viewport = ViewportPreset::Mobile;
+        _apply_viewport_to_active_tab();
+        _sync_builder_bar();
+        return true;
+    }
+
+    fn on_toggle_builder_mode(ref this, _sender: *u8) -> bool {
+        _ensure_state();
+        panels::toggle_builder_mode();
+        if panels::builder_mode() {
+            let cwd: text::Text = _STATE.active_cwd.clone();
+            if !cwd.is_empty() && dev_server::status() == dev_server::ServerStatus::Stopped {
+                dev_server::start_for_project(cwd.view());
+            }
+        }
+        _sync_builder_bar();
+        return true;
+    }
+
+    fn on_publish(ref this, _sender: *u8) {
+        _ensure_state();
+        let cwd: text::Text = _STATE.active_cwd.clone();
+        if cwd.is_empty() { return; }
+        _STATE.publish_banner = text::from_str("Building & publishing…");
+        _STATE.publish_live_url = text::from_str("");
+        let _started: bool = app_builder::start_publish(cwd);
+        _sync_builder_bar();
+    }
+
+    fn on_pub_open(ref this, _sender: *u8) {
+        _ensure_state();
+        if !_STATE.publish_live_url.is_empty() {
+            prefs::open_url(_STATE.publish_live_url.view());
+        }
+    }
+
+    fn on_pub_dismiss(ref this, _sender: *u8) -> bool {
+        _ensure_state();
+        _STATE.publish_banner = text::from_str("");
+        _STATE.publish_live_url = text::from_str("");
+        _sync_builder_bar();
+        return true;
     }
 
     fn on_toggle_pick(ref this, _sender: *u8) -> bool {
@@ -1576,6 +1935,16 @@ impl BrowserPane {
 fn set_foreground_session(session_id: str) {
     _ensure_state();
     _STATE.foreground_session = text::from_str(session_id);
+}
+
+fn set_active_cwd(cwd: str) {
+    _ensure_state();
+    if !_STATE.active_cwd.equals(cwd) {
+        _STATE.active_cwd = text::from_str(cwd);
+        if _STATE.mounted {
+            _sync_builder_bar();
+        }
+    }
 }
 
 fn _is_foreground_session(session_id: str) -> bool {
@@ -1881,16 +2250,23 @@ fn open_in_browser(url: str) {
 }
 
 fn agent_set_viewport_size(session_id: str, width: f64, height: f64) -> bool {
+    _ensure_state();
     let wn: *core::Node = agent_web_node(session_id);
     if wn.is_null() { return false; }
     if width > 0.0f64 && height > 0.0f64 {
+        _STATE.agent_viewport_active = true;
         core::set_width(wn, width);
         core::set_height(wn, height);
         core::set_grow(wn, 0.0f64);
     } else {
+        _STATE.agent_viewport_active = false;
+        _STATE.viewport = ViewportPreset::Desktop;
         core::set_width_percent(wn, 100.0f64);
         core::set_height_percent(wn, 100.0f64);
         core::set_grow(wn, 1.0f64);
+    }
+    if let option::Option::Some(st) = mount::find("web:stage") {
+        core::relayout(st);
     }
     return true;
 }

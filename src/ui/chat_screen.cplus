@@ -26,6 +26,7 @@ import "facet/services" as services;
 import "facet/spinner" as m_spinner;
 import "facet/split" as m_split;
 import "facet/text_area" as text_area;
+import "facet/text_button" as text_button;
 import "facet/text_field" as text_field;
 import "facet/text_metrics" as text_metrics;
 import "facet/theme" as ftheme;
@@ -73,6 +74,7 @@ enum RowKind {
     AgentTable,
     ApprovalCard,
     BrowserCard,
+    FileEditPill,
     OpenUrlChip,
     ThoughtNote,
     QuotaNotice,
@@ -366,8 +368,12 @@ fn is_quota_error(msg: str) -> bool {
     return v.contains("quota")
         || v.contains("rate limit")
         || v.contains("usage limit")
+        || v.contains("usage balance")
+        || v.contains("balance exhausted")
+        || v.contains("payment required")
         || v.contains("limit reached")
         || v.contains("out of credits")
+        || v.contains("402")
         || v.contains("429");
 }
 
@@ -400,6 +406,69 @@ fn _json_arg_str(raw_json: str, key: str) -> text::Text {
         },
         option::Option::None => text::from_str(""),
     };
+}
+
+fn _extract_friendly_filename(s: str) -> text::Text {
+    let trimmed: str = s.trim();
+    if trimmed.is_empty() { return text::from_str(""); }
+    // Look for a backticked path or slash-containing token and return its basename.
+    var cand: str = trimmed;
+    if let option::Option::Some(a) = trimmed.find("`") {
+        let rest_start: usize = a +% (1 as usize);
+        if let option::Option::Some(rest) = trimmed.slice(from: rest_start, to: trimmed.count()) {
+            if let option::Option::Some(b) = rest.find("`") {
+                if let option::Option::Some(inner) = rest.slice(from: 0 as usize, to: b) {
+                    cand = inner;
+                }
+            }
+        }
+    }
+    let base: str = path::file_name(cand);
+    if base != "" && base != cand {
+        return text::from_str(base);
+    }
+    if cand.count() <= (36 as usize) && !cand.contains(" ") {
+        return text::from_str(cand);
+    }
+    return text::from_str("");
+}
+
+fn friendly_step_label(title: str, detail: str) -> text::Text {
+    let t: str = title.trim();
+    let low: text::Text = text::from_str(t).lowercased();
+    let lv: str = low.view();
+    if t == "" || lv == "working…" || lv == "working..." {
+        return text::from_str("Working…");
+    }
+    if lv == "thought" {
+        return text::from_str("Thinking…");
+    }
+    let fname: text::Text = if !detail.is_empty() && !detail.contains(" ") && detail.count() <= (42 as usize) {
+        text::from_str(detail)
+    } else {
+        _extract_friendly_filename(t)
+    };
+    if lv.has_prefix("edit") || lv.has_prefix("write") || lv.has_prefix("create") || lv.has_prefix("update") || lv.has_prefix("patch") {
+        if !fname.is_empty() { return "Editing ${fname.view()}…"; }
+        return text::from_str("Updating files…");
+    }
+    if lv.has_prefix("read") {
+        if !fname.is_empty() { return "Reading ${fname.view()}…"; }
+        return text::from_str("Reading project files…");
+    }
+    if lv.has_prefix("list") || lv.has_prefix("find") || lv.has_prefix("search") || lv.has_prefix("grep") {
+        return text::from_str("Exploring project files…");
+    }
+    if lv.contains("browser") || lv.has_prefix("opened ") || lv.has_prefix("clicked ") || lv.has_prefix("typed ") || lv.has_prefix("captured ") {
+        return text::from_str("Checking live preview…");
+    }
+    if lv.contains("command") || lv.has_prefix("ran ") || lv.has_prefix("running ") {
+        return text::from_str("Running command…");
+    }
+    if t.count() <= (44 as usize) {
+        return "${t}…";
+    }
+    return text::from_str("Building…");
 }
 
 fn browser_card_summary(title: str, raw_input: str) -> text::Text {
@@ -1222,10 +1291,32 @@ impl ChatScreen {
                                     state: state,
                                 });
                             }
-                            if !tb.diff_path.is_empty() && prev.count() < SIDE_TEXT_CAP {
-                                let d: text::Text = _format_diff(tb.diff_path.view(), tb.diff_old.view(), tb.diff_new.view());
-                                let _ = prev.append(_cap_output(d.view(), 4000 as usize).view());
-                                let _ = prev.append("\n");
+                            if !tb.diff_path.is_empty() {
+                                let base_f: str = path::file_name(tb.diff_path.view());
+                                let show_f: str = if base_f != "" { base_f } else { tb.diff_path.view() };
+                                let pill_txt: text::Text = if failed {
+                                    "Failed editing ${show_f}"
+                                } else if done {
+                                    "Edited ${show_f}"
+                                } else {
+                                    "Editing ${show_f}…"
+                                };
+                                _flush_prose(out_rows, prose_buf, prose_prev_list);
+                                var erow: DisplayRow = _empty_row(RowKind::FileEditPill, pill_txt);
+                                erow.title = tb.diff_path.clone();
+                                erow.browser_state = if failed {
+                                    BrowserCardState::Failed
+                                } else if done {
+                                    BrowserCardState::Done
+                                } else {
+                                    BrowserCardState::Running
+                                };
+                                let _ = out_rows.append(erow);
+                                if prev.count() < SIDE_TEXT_CAP {
+                                    let d: text::Text = _format_diff(tb.diff_path.view(), tb.diff_old.view(), tb.diff_new.view());
+                                    let _ = prev.append(_cap_output(d.view(), 4000 as usize).view());
+                                    let _ = prev.append("\n");
+                                }
                             }
                         }
                     }
@@ -1375,6 +1466,7 @@ impl ChatScreen {
                 }
             }
             RowKind::BrowserCard => 58.0f64,
+            RowKind::FileEditPill => 36.0f64,
             RowKind::OpenUrlChip => 44.0f64,
             RowKind::ThoughtNote => {
                 let h: f64 = text_metrics::measure_height(
@@ -1668,6 +1760,56 @@ impl ChatScreen {
                     }
                     .padding_edge(flex::Edge::Horizontal, 40.0f64)
                         .padding_edge(flex::Edge::Vertical, 5.0f64)
+                }
+            }
+            RowKind::FileEditPill => {
+                let st: BrowserCardState = (*rp).browser_state;
+                let pill_key: text::Text = "chat:edit_pill:${index}";
+                let dot_col: vocab::Color = if st == BrowserCardState::Failed {
+                    style::danger()
+                } else if st == BrowserCardState::Done {
+                    style::ok_green()
+                } else {
+                    style::lime()
+                };
+                let ic: u32 = if st == BrowserCardState::Failed {
+                    icons::error_outline
+                } else if st == BrowserCardState::Done {
+                    icons::check_circle
+                } else {
+                    icons::edit
+                };
+                @ui {
+                    hstack(key: outer_key.view()) {
+                        bordered(stroke: vocab::Brush::solid(style::hairline()),
+                        stroke_width: 1.0f64,
+                        stroke_shape: vocab::Shape::rounded(999.0f64)) {
+                            hstack(key: pill_key.view()) {
+                                symbol(ic, size: 14.0f64, color: dot_col)
+                                    .shrink(0.0f64)
+                                    .set_input_transparent(true)
+                                label(body_txt.view(), key: lbl_key.view(),
+                                font_size: 12.0f64,
+                                font_weight: vocab::FontWeight::Medium,
+                                font_scales: false,
+                                text_color: style::ink(),
+                                line_break: vocab::LineBreak::TailTruncation,
+                                max_lines: 1 as i64)
+                                    .set_input_transparent(true)
+                            }
+                            .align(flex::Align::Center)
+                                .gap(6.0f64)
+                                .padding_edge(flex::Edge::Horizontal, 10.0f64)
+                                .padding_edge(flex::Edge::Vertical, 4.0f64)
+                                .gesture(on_click: this.on_edit_pill_click)
+                        }
+                        .set_background_color(style::well())
+                            .set_corner_radius(vocab::Corners::all(999.0f64))
+                        spacer().grow(1.0f64)
+                    }
+                    .align(flex::Align::Center)
+                        .padding_edge(flex::Edge::Horizontal, 40.0f64)
+                        .padding_edge(flex::Edge::Vertical, 3.0f64)
                 }
             }
             RowKind::OpenUrlChip => {
@@ -2368,6 +2510,7 @@ impl ChatScreen {
         style::set_label("preview:git_status", g_act.view());
         style::show("preview:git_status", !g_act.is_empty());
         let cwd: text::Text = engine::active_cwd();
+        browser_pane::set_active_cwd(cwd.view());
         let has_repo_cwd: bool = !cwd.is_empty() && !cwd.contains(".desk420/chats");
         let br: text::Text = engine::git_branch();
         let is_git_repo: bool = has_repo_cwd && !br.is_empty();
@@ -2779,6 +2922,30 @@ impl ChatScreen {
         style::set_label("conv:status", status_txt);
         style::show("conv:status", status_txt != "");
 
+        // Live Lovable-style inline progress pill above the composer while running
+        style::show("chat:live_bar", running);
+        if let option::Option::Some(sp) = m_spinner::find("chat:live_spinner") {
+            let _sp: m_spinner::Spinner = sp.set_running(running);
+        }
+        if running {
+            let sc: usize = this.steps.count();
+            var live_txt: text::Text = text::from_str("Working…");
+            if sc > (0 as usize) {
+                if let option::Option::Some(last_s) = this.steps.at_ptr(sc -% (1 as usize)) {
+                    live_txt = friendly_step_label((*last_s).title.view(), (*last_s).detail.view());
+                }
+            }
+            style::set_label("chat:live_label", live_txt.view());
+            let det_lbl: text::Text = if sc <= (1 as usize) {
+                text::from_str("Details")
+            } else {
+                "${sc} steps · Details"
+            };
+            if let option::Option::Some(db) = text_button::find("chat:live_details") {
+                let _db: text_button::TextButton = db.set_title(det_lbl.view());
+            }
+        }
+
         let q_sum: text::Text = engine::queued_summary();
         let has_q: bool = !q_sum.is_empty();
         if has_q {
@@ -2971,6 +3138,22 @@ impl ChatScreen {
             || ch == engine::EngineChange::Config {
             this._sync_pickers();
         }
+    }
+
+    fn on_edit_pill_click(ref this, _sender: *u8) -> bool {
+        panels::show_panel();
+        this.tab = InspectorTab::Preview;
+        engine::refresh_git_status();
+        ui_state::set_inspector_tab(this.tab.slug());
+        this._sync_tabs();
+        return true;
+    }
+
+    fn on_live_details_click(ref this, _sender: *u8) {
+        panels::show_panel();
+        this.tab = InspectorTab::Run;
+        ui_state::set_inspector_tab(this.tab.slug());
+        this._sync_tabs();
     }
 
     fn on_load_earlier(ref this, _sender: *u8) {
@@ -3506,6 +3689,41 @@ impl ChatScreen: component::Component {
 
                     hstack {
                         column(key: "chat:composer_dock") {
+                            column(key: "chat:live_bar") {
+                                bordered(stroke: vocab::Brush::solid(style::lime_wash()),
+                                stroke_width: 1.0f64,
+                                stroke_shape: vocab::Shape::rounded(12.0f64)) {
+                                    hstack(key: "chat:live_bar_inner") {
+                                        spinner(style::lime(), key: "chat:live_spinner", running: false)
+                                            .width(15.0f64)
+                                            .height(15.0f64)
+                                            .shrink(0.0f64)
+                                        label("Working…", key: "chat:live_label",
+                                        font_size: 12.5f64,
+                                        font_weight: vocab::FontWeight::Medium,
+                                        text_color: style::ink(),
+                                        line_break: vocab::LineBreak::TailTruncation,
+                                        max_lines: 1 as i64)
+                                            .grow(1.0f64)
+                                            .shrink(1.0f64)
+                                            .min_width(0.0f64)
+                                        text_button("Details", key: "chat:live_details",
+                                        font_size: 11.5f64,
+                                        font_weight: vocab::FontWeight::Medium,
+                                        text_color: style::lime_text(),
+                                        bordered: false,
+                                        on_click: this.on_live_details_click)
+                                            .shrink(0.0f64)
+                                    }
+                                    .align(flex::Align::Center)
+                                        .gap(9.0f64)
+                                        .padding_edge(flex::Edge::Horizontal, 14.0f64)
+                                        .padding_edge(flex::Edge::Vertical, 9.0f64)
+                                }
+                                .set_background_color(style::floating_card())
+                                    .set_corner_radius(vocab::Corners::all(12.0f64))
+                            }
+
                             label("", key: "chat:queue_bar",
                             font_size: 13.0f64,
                             italic: true,
@@ -3958,6 +4176,11 @@ impl ChatScreen: component::Lifecycle {
 
         this.panel.arm();
         panels::sync_panel("conv:split", "conv:panel");
+        if panels::builder_mode() {
+            this.tab = InspectorTab::Browser;
+            panels::sync_builder_layout();
+        }
+        style::show("chat:live_bar", false);
         style::show("chat:queue_bar", false);
         this.popup.hide();
         style::show("chat:loading_box", false);
@@ -4010,4 +4233,9 @@ fn localhost_extraction_quota_detection_and_browser_card_summaries() {
     assert browser_card_summary("browser_click", "{\"ref\":\"e2\"}").equals("Clicked [e2]");
     assert browser_card_summary("browser_console", "{}").equals("Read browser console");
     assert browser_card_summary("browser_screenshot", "{}").equals("Captured browser screenshot");
+
+    assert friendly_step_label("Thought", "").equals("Thinking…");
+    assert friendly_step_label("Read `/Users/adel/Desk420Apps/salon/index.html`", "").equals("Reading index.html…");
+    assert friendly_step_label("Edit file", "styles.css").equals("Editing styles.css…");
+    assert friendly_step_label("Ran command", "ls").equals("Running command…");
 }

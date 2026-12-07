@@ -1,0 +1,445 @@
+// src/engine/app_builder.cplus — zero-config "New App" scaffolder, curated
+// Lovable-style AGENTS.md design guidelines, and one-click Publish deploy job.
+
+import "events/events" as events;
+import "facet/services" as services;
+import "stdlib/crypto" as crypto;
+import "stdlib/env" as env;
+import "stdlib/fs" as fs;
+import "stdlib/option" as option;
+import "stdlib/path" as path;
+import "stdlib/process" as process;
+import "stdlib/result" as result;
+import "stdlib/text" as text;
+import "stdlib/vec" as vec;
+
+import "./worktree" as worktree;
+
+// ───────────────────────────── app templates ─────────────────────────────
+
+enum AppTemplate {
+    InstantWeb,
+    ReactVite,
+}
+
+impl AppTemplate {
+    fn label(this) -> str {
+        return match this {
+            AppTemplate::InstantWeb => "Instant Web (HTML + Tailwind)",
+            AppTemplate::ReactVite => "React + Vite + Tailwind",
+        };
+    }
+}
+
+struct ScaffoldedApp {
+    path: text::Text,
+    name: text::Text,
+    template: AppTemplate,
+}
+
+fn apps_root_path() -> text::Text {
+    if let option::Option::Some(home) = env::var("HOME") {
+        return path::join(base: home.view(), child: "Desk420Apps");
+    }
+    return text::from_str("/tmp/Desk420Apps");
+}
+
+const CURATED_AGENTS_MD: str = "# App Builder Guidelines\n\nThis app was scaffolded in Desk420 App Builder Mode.\n\n## Design & UX Standards\n- Aim for studio-grade visual craft on the very first pass: crisp typography, generous whitespace, clear visual hierarchy, and cohesive color tokens.\n- Avoid generic AI clichés (no washed-out neon purple gradients, no placeholder \"Lorem ipsum\" text, no dead buttons).\n- Every interactive control (tabs, toggles, modals, forms, counters, filters) must work with real client-side state.\n- Build responsive layouts that look great on both Desktop (1280px+) and Mobile (390px) viewports.\n- Keep the browser console completely clean — zero uncaught errors or 404s.\n\n## Verification Loop\n- After editing, inspect the live app in Desk420's built-in Browser pane (`browser_open` / `browser_snapshot` / `browser_console`) to verify layout and interactions.\n";
+
+const INSTANT_HTML: str = "<!DOCTYPE html>\n<html lang=\"en\" class=\"dark\">\n<head>\n  <meta charset=\"UTF-8\">\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n  <title>Desk420 App</title>\n  <script src=\"https://cdn.tailwindcss.com\"></script>\n  <link rel=\"stylesheet\" href=\"styles.css\">\n</head>\n<body class=\"min-h-screen bg-zinc-950 text-zinc-100 antialiased selection:bg-lime-300 selection:text-zinc-950\">\n  <div id=\"app\" class=\"mx-auto flex min-h-screen max-w-4xl flex-col justify-center px-6 py-16\">\n    <div class=\"inline-flex w-fit items-center gap-2 rounded-full border border-zinc-800 bg-zinc-900/80 px-3 py-1 text-xs font-medium text-lime-300\">\n      <span class=\"h-2 w-2 rounded-full bg-lime-400 animate-pulse\"></span>\n      Ready in Desk420 App Builder\n    </div>\n    <h1 class=\"mt-6 text-4xl font-bold tracking-tight text-white sm:text-5xl\">Describe what you want to build.</h1>\n    <p class=\"mt-4 max-w-xl text-base leading-relaxed text-zinc-400\">Grok edits this project live with instant preview, visual element picking, console error capture, and one-click publish.</p>\n  </div>\n  <script src=\"app.js\"></script>\n  <script>\n    // Lightweight localhost live-reload watcher\n    (function(){\n      if(location.hostname!=='localhost'&&location.hostname!=='127.0.0.1')return;\n      var prev='';\n      setInterval(function(){\n        fetch(location.href,{method:'HEAD',cache:'no-store'}).then(function(r){\n          var sig=(r.headers.get('last-modified')||'')+'|'+(r.headers.get('content-length')||'');\n          if(prev&&sig&&sig!==prev)location.reload();\n          if(sig)prev=sig;\n        }).catch(function(){});\n      },1400);\n    })();\n  </script>\n</body>\n</html>\n";
+
+const INSTANT_CSS: str = ":root {\n  --surface: #09090b;\n  --card: #111114;\n  --border: #27272a;\n  --accent: #c9f257;\n}\n\nbody {\n  font-family: -apple-system, BlinkMacSystemFont, \"Inter\", system-ui, sans-serif;\n}\n";
+
+const INSTANT_JS: str = "// Client interactivity lives here.\nconsole.info('Desk420 App Builder ready');\n";
+
+const REACT_PKG_JSON: str = "{\n  \"name\": \"desk420-app\",\n  \"private\": true,\n  \"version\": \"0.1.0\",\n  \"type\": \"module\",\n  \"scripts\": {\n    \"dev\": \"vite\",\n    \"build\": \"vite build\",\n    \"preview\": \"vite preview\"\n  },\n  \"dependencies\": {\n    \"lucide-react\": \"^0.460.0\",\n    \"react\": \"^18.3.1\",\n    \"react-dom\": \"^18.3.1\"\n  },\n  \"devDependencies\": {\n    \"@vitejs/plugin-react\": \"^4.3.3\",\n    \"vite\": \"^5.4.10\"\n  }\n}\n";
+
+const REACT_VITE_CFG: str = "import { defineConfig } from 'vite';\nimport react from '@vitejs/plugin-react';\n\nexport default defineConfig({\n  plugins: [react()],\n  server: { host: '127.0.0.1', strictPort: false },\n});\n";
+
+const REACT_INDEX_HTML: str = "<!DOCTYPE html>\n<html lang=\"en\" class=\"dark\">\n<head>\n  <meta charset=\"UTF-8\">\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n  <title>Desk420 App</title>\n  <script src=\"https://cdn.tailwindcss.com\"></script>\n</head>\n<body class=\"min-h-screen bg-zinc-950 text-zinc-100 antialiased\">\n  <div id=\"root\"></div>\n  <script type=\"module\" src=\"/src/main.jsx\"></script>\n</body>\n</html>\n";
+
+const REACT_MAIN_JSX: str = "import React from 'react';\nimport ReactDOM from 'react-dom/client';\nimport App from './App';\n\nReactDOM.createRoot(document.getElementById('root')).render(\n  <React.StrictMode>\n    <App />\n  </React.StrictMode>\n);\n";
+
+const REACT_APP_JSX: str = "export default function App() {\n  return (\n    <main className=\"mx-auto flex min-h-screen max-w-4xl flex-col justify-center px-6 py-16\">\n      <span className=\"inline-flex w-fit items-center gap-2 rounded-full border border-zinc-800 bg-zinc-900 px-3 py-1 text-xs font-medium text-lime-300\">\n        Desk420 React + Vite Starter\n      </span>\n      <h1 className=\"mt-6 text-4xl font-bold tracking-tight text-white\">Ready to build.</h1>\n      <p className=\"mt-3 max-w-xl text-zinc-400\">Describe your app in the chat and watch it update live.</p>\n    </main>\n  );\n}\n";
+
+fn _git_init_and_commit(dir: str) {
+    let _ = process::run(["/usr/bin/git", "-C", dir, "init", "-b", "main"]);
+    let _ = process::run(["/usr/bin/git", "-C", dir, "add", "."]);
+    let _ = process::run([
+        "/usr/bin/git", "-C", dir,
+        "-c", "user.name=Desk420",
+        "-c", "user.email=builder@desk420.dev",
+        "commit", "-m", "chore: scaffold Desk420 app",
+    ]);
+}
+
+fn scaffold_app_in(base_root: str, raw_name: str, tmpl: AppTemplate) -> result::Result[ScaffoldedApp, text::Text] {
+    let _ = fs::create_dir_all(base_root);
+    let slug: text::Text = worktree::sanitize_slug(raw_name);
+    let hex: text::Text = match crypto::random_hex(3 as usize) {
+        option::Option::Some(h) => h,
+        option::Option::None => text::from_str("app"),
+    };
+    let dir_name: text::Text = if slug.is_empty() {
+        "app-${hex.view()}"
+    } else {
+        "${slug.view()}-${hex.view()}"
+    };
+    let app_dir: text::Text = path::join(base: base_root, child: dir_name.view());
+    let _ = fs::create_dir_all(app_dir.view());
+
+    let agents_path: text::Text = path::join(base: app_dir.view(), child: "AGENTS.md");
+    let _ = fs::write_string(agents_path.view(), CURATED_AGENTS_MD);
+
+    match tmpl {
+        AppTemplate::InstantWeb => {
+            let _ = fs::write_string(path::join(base: app_dir.view(), child: "index.html").view(), INSTANT_HTML);
+            let _ = fs::write_string(path::join(base: app_dir.view(), child: "styles.css").view(), INSTANT_CSS);
+            let _ = fs::write_string(path::join(base: app_dir.view(), child: "app.js").view(), INSTANT_JS);
+        }
+        AppTemplate::ReactVite => {
+            let src_dir: text::Text = path::join(base: app_dir.view(), child: "src");
+            let _ = fs::create_dir_all(src_dir.view());
+            let _ = fs::write_string(path::join(base: app_dir.view(), child: "package.json").view(), REACT_PKG_JSON);
+            let _ = fs::write_string(path::join(base: app_dir.view(), child: "vite.config.js").view(), REACT_VITE_CFG);
+            let _ = fs::write_string(path::join(base: app_dir.view(), child: "index.html").view(), REACT_INDEX_HTML);
+            let _ = fs::write_string(path::join(base: src_dir.view(), child: "main.jsx").view(), REACT_MAIN_JSX);
+            let _ = fs::write_string(path::join(base: src_dir.view(), child: "App.jsx").view(), REACT_APP_JSX);
+            let _ = fs::write_string(path::join(base: app_dir.view(), child: ".gitignore").view(), "node_modules\ndist\n");
+        }
+    }
+
+    _git_init_and_commit(app_dir.view());
+    return result::Result[ScaffoldedApp, text::Text]::Ok(ScaffoldedApp {
+        path: app_dir,
+        name: dir_name,
+        template: tmpl,
+    });
+}
+
+fn scaffold_app(raw_name: str, tmpl: AppTemplate = AppTemplate::InstantWeb) -> result::Result[ScaffoldedApp, text::Text] {
+    let root: text::Text = apps_root_path();
+    return scaffold_app_in(root.view(), raw_name, tmpl);
+}
+
+// ───────────────────────────── one-click publish ─────────────────────────────
+
+enum DeployProvider {
+    Cloudflare,
+    Vercel,
+    Netlify,
+    None,
+}
+
+impl DeployProvider {
+    fn label(this) -> str {
+        return match this {
+            DeployProvider::Cloudflare => "Cloudflare Pages",
+            DeployProvider::Vercel => "Vercel",
+            DeployProvider::Netlify => "Netlify",
+            DeployProvider::None => "None",
+        };
+    }
+}
+
+fn find_cli_binary(name: str) -> option::Option[text::Text] {
+    // Check common Homebrew / npm / bun paths directly so GUI-launched apps find CLIs.
+    var cands: vec::Vec[text::Text] = vec::new::[text::Text]();
+    let _ = cands.append("/opt/homebrew/bin/${name}");
+    let _ = cands.append("/usr/local/bin/${name}");
+    if let option::Option::Some(home) = env::var("HOME") {
+        let _ = cands.append("${home.view()}/.bun/bin/${name}");
+        let _ = cands.append("${home.view()}/.npm-global/bin/${name}");
+        let _ = cands.append("${home.view()}/.volta/bin/${name}");
+    }
+    var i: usize = 0 as usize;
+    while i < cands.count() {
+        if let option::Option::Some(cp) = cands.at_ptr(i) {
+            if fs::exists((*cp).view()) {
+                return option::Option[text::Text]::Some((*cp).clone());
+            }
+        }
+        i = i +% (1 as usize);
+    }
+    var which_a: vec::Vec[text::Text] = vec::new::[text::Text]();
+    let _ = which_a.append(text::from_str("/usr/bin/which"));
+    let _ = which_a.append(text::from_str(name));
+    let out: process::Output = process::capture(which_a);
+    if out.code == (0 as i32) {
+        let p: str = out.stdout.view().trim();
+        if !p.is_empty() && fs::exists(p) {
+            return option::Option[text::Text]::Some(text::from_str(p));
+        }
+    }
+    return option::Option[text::Text]::None;
+}
+
+fn detect_deploy_provider() -> DeployProvider {
+    if let option::Option::Some(_) = find_cli_binary("wrangler") { return DeployProvider::Cloudflare; }
+    if let option::Option::Some(_) = find_cli_binary("vercel") { return DeployProvider::Vercel; }
+    if let option::Option::Some(_) = find_cli_binary("netlify") { return DeployProvider::Netlify; }
+    return DeployProvider::None;
+}
+
+fn _is_url_char(b: u8) -> bool {
+    if b >= (48 as u8) && b <= (57 as u8) { return true; }
+    if b >= (65 as u8) && b <= (90 as u8) { return true; }
+    if b >= (97 as u8) && b <= (122 as u8) { return true; }
+    return b == (45 as u8) || b == (46 as u8) || b == (47 as u8) || b == (58 as u8)
+        || b == (61 as u8) || b == (63 as u8) || b == (95 as u8) || b == (38 as u8);
+}
+
+fn _extract_https_matching(raw: str, needle: str) -> text::Text {
+    let lines: vec::Vec[str] = raw.split(separator: "\n");
+    var i: usize = 0 as usize;
+    while i < lines.count() {
+        if let option::Option::Some(line) = lines.at(i) {
+            if let option::Option::Some(pos) = line.find("https://") {
+                var end: usize = pos +% (8 as usize);
+                while end < line.count() {
+                    let ok: bool = match line.byte_at(end) {
+                        option::Option::Some(b) => _is_url_char(b),
+                        option::Option::None => false,
+                    };
+                    if !ok { break; }
+                    end = end +% (1 as usize);
+                }
+                if let option::Option::Some(u) = line.slice(from: pos, to: end) {
+                    if needle == "" || u.contains(needle) {
+                        return text::from_str(u);
+                    }
+                }
+            }
+        }
+        i = i +% (1 as usize);
+    }
+    return text::from_str("");
+}
+
+fn extract_deploy_url(raw_output: str) -> text::Text {
+    let cf: text::Text = _extract_https_matching(raw_output, ".pages.dev");
+    if !cf.is_empty() { return cf; }
+    let vc: text::Text = _extract_https_matching(raw_output, ".vercel.app");
+    if !vc.is_empty() { return vc; }
+    let nl: text::Text = _extract_https_matching(raw_output, ".netlify.app");
+    if !nl.is_empty() { return nl; }
+    return _extract_https_matching(raw_output, "");
+}
+
+struct PublishOutcome {
+    ok: bool,
+    provider: text::Text,
+    url: text::Text,
+    message: text::Text,
+}
+
+impl PublishOutcome: Clone {}
+
+struct _PublishJob {
+    req_cwd: text::Text,
+    staged_ok: bool,
+    staged_provider: text::Text,
+    staged_url: text::Text,
+    staged_msg: text::Text,
+    last: PublishOutcome,
+    in_flight: bool,
+    changes: events::Signal[u64],
+    epoch: u64,
+    _live: u64,
+}
+
+static _PUB_JOB: _PublishJob = #zero::[_PublishJob]();
+
+fn _ensure_pub_job() {
+    if _PUB_JOB._live == (0 as u64) {
+        _PUB_JOB.req_cwd = text::from_str("");
+        _PUB_JOB.staged_ok = false;
+        _PUB_JOB.staged_provider = text::from_str("");
+        _PUB_JOB.staged_url = text::from_str("");
+        _PUB_JOB.staged_msg = text::from_str("");
+        _PUB_JOB.last = PublishOutcome {
+            ok: false,
+            provider: text::from_str(""),
+            url: text::from_str(""),
+            message: text::from_str(""),
+        };
+        _PUB_JOB.in_flight = false;
+        _PUB_JOB.changes = events::Signal[u64]::new();
+        _PUB_JOB.epoch = 0 as u64;
+        _PUB_JOB._live = 1 as u64;
+    }
+}
+
+fn _run_build_if_needed(cwd: str) -> text::Text {
+    let pkg_p: text::Text = path::join(base: cwd, child: "package.json");
+    if !fs::exists(pkg_p.view()) {
+        return text::from_str(cwd);
+    }
+    var has_build: bool = false;
+    if let result::Result::Ok(body) = fs::read_to_string(pkg_p.view()) {
+        has_build = body.contains("\"build\"");
+    }
+    if has_build {
+        if let option::Option::Some(bun_p) = find_cli_binary("bun") {
+            let _ = process::run([bun_p.view(), "run", "build"], cwd: cwd);
+        } else {
+            if let option::Option::Some(npm_p) = find_cli_binary("npm") {
+                let _ = process::run([npm_p.view(), "run", "build"], cwd: cwd);
+            }
+        }
+    }
+    let dist_p: text::Text = path::join(base: cwd, child: "dist");
+    if fs::is_dir(dist_p.view()) { return dist_p; }
+    let build_p: text::Text = path::join(base: cwd, child: "build");
+    if fs::is_dir(build_p.view()) { return build_p; }
+    let out_p: text::Text = path::join(base: cwd, child: "out");
+    if fs::is_dir(out_p.view()) { return out_p; }
+    return text::from_str(cwd);
+}
+
+impl _PublishJob: services::Job {
+    fn run(ref this) {
+        let cwd: text::Text = this.req_cwd.clone();
+        this.staged_ok = false;
+        this.staged_url = text::from_str("");
+        this.staged_provider = text::from_str("");
+        this.staged_msg = text::from_str("");
+
+        if cwd.is_empty() || !fs::is_dir(cwd.view()) {
+            this.staged_msg = text::from_str("Open a project folder before publishing.");
+            return;
+        }
+        let prov: DeployProvider = detect_deploy_provider();
+        if prov == DeployProvider::None {
+            this.staged_msg = text::from_str("No deploy CLI found. Install wrangler (`npm i -g wrangler`), vercel, or netlify CLI, then click Publish.");
+            return;
+        }
+        this.staged_provider = text::from_str(prov.label());
+        let pub_dir: text::Text = _run_build_if_needed(cwd.view());
+        let raw_name: str = path::file_name(cwd.view());
+        let proj_slug: text::Text = worktree::sanitize_slug(if raw_name != "" { raw_name } else { "desk420-app" });
+
+        var argv: vec::Vec[text::Text] = vec::new::[text::Text]();
+        match prov {
+            DeployProvider::Cloudflare => {
+                if let option::Option::Some(bin) = find_cli_binary("wrangler") {
+                    let _ = argv.append(bin);
+                    let _ = argv.append(text::from_str("pages"));
+                    let _ = argv.append(text::from_str("deploy"));
+                    let _ = argv.append(pub_dir.clone());
+                    let _ = argv.append(text::from_str("--project-name"));
+                    let _ = argv.append(if proj_slug.is_empty() { text::from_str("desk420-app") } else { proj_slug.clone() });
+                }
+            }
+            DeployProvider::Vercel => {
+                if let option::Option::Some(bin) = find_cli_binary("vercel") {
+                    let _ = argv.append(bin);
+                    let _ = argv.append(text::from_str("--prod"));
+                    let _ = argv.append(text::from_str("--yes"));
+                }
+            }
+            DeployProvider::Netlify => {
+                if let option::Option::Some(bin) = find_cli_binary("netlify") {
+                    let _ = argv.append(bin);
+                    let _ = argv.append(text::from_str("deploy"));
+                    let _ = argv.append(text::from_str("--prod"));
+                    let _ = argv.append(text::from_str("--dir"));
+                    let _ = argv.append(pub_dir.clone());
+                }
+            }
+            DeployProvider::None => {}
+        }
+        if argv.count() == (0 as usize) {
+            this.staged_msg = text::from_str("Could not launch deploy CLI.");
+            return;
+        }
+        let out: process::Output = process::capture(argv, cwd: cwd.view());
+        let combined: text::Text = "${out.stdout.view()}\n${out.stderr.view()}";
+        let live_url: text::Text = extract_deploy_url(combined.view());
+        if out.code == (0 as i32) {
+            this.staged_ok = true;
+            this.staged_url = live_url.clone();
+            this.staged_msg = if live_url.is_empty() {
+                "Published via ${prov.label()}"
+            } else {
+                "Live at ${live_url.view()}"
+            };
+        } else {
+            let err_s: str = out.stderr.view().trim();
+            this.staged_msg = if !err_s.is_empty() {
+                text::from_str(err_s)
+            } else {
+                "Publish via ${prov.label()} failed (exit ${out.code}). Make sure you're logged in to the CLI."
+            };
+        }
+    }
+
+    fn apply(ref this) {
+        this.in_flight = false;
+        this.last = PublishOutcome {
+            ok: this.staged_ok,
+            provider: this.staged_provider.clone(),
+            url: this.staged_url.clone(),
+            message: this.staged_msg.clone(),
+        };
+        this.epoch = this.epoch +% (1 as u64);
+        this.changes.emit(this.epoch);
+    }
+}
+
+fn watch_publish(f: fn(u64, *u8), ctx: *u8 = 0 as *u8) -> events::SignalSubscription[u64] {
+    _ensure_pub_job();
+    return _PUB_JOB.changes.on(f, ctx: ctx);
+}
+
+fn publish_in_flight() -> bool {
+    _ensure_pub_job();
+    return _PUB_JOB.in_flight;
+}
+
+fn last_publish_outcome() -> PublishOutcome {
+    _ensure_pub_job();
+    return _PUB_JOB.last.clone();
+}
+
+fn start_publish(take cwd: text::Text) -> bool {
+    _ensure_pub_job();
+    if _PUB_JOB.in_flight { return false; }
+    _PUB_JOB.req_cwd = cwd;
+    _PUB_JOB.in_flight = true;
+    let started: bool = services::run_job::[_PublishJob](_PUB_JOB);
+    if !started { _PUB_JOB.in_flight = false; }
+    return started;
+}
+
+#[test]
+fn scaffold_instant_and_react_templates_and_extract_deploy_urls() {
+    let pid: i32 = process::current_id();
+    let root: text::Text = "/tmp/desk420-app-builder-test-${pid}";
+    let _ = process::run(["/bin/rm", "-rf", root.view()]);
+
+    match scaffold_app_in(root.view(), "My SaaS App", AppTemplate::InstantWeb) {
+        result::Result::Ok(app) => {
+            assert app.name.view().has_prefix("my-saas-app-");
+            assert fs::exists("${app.path.view()}/index.html");
+            assert fs::exists("${app.path.view()}/AGENTS.md");
+            assert fs::is_dir("${app.path.view()}/.git");
+        }
+        result::Result::Err(_) => { assert false; }
+    }
+
+    match scaffold_app_in(root.view(), "Vite Demo", AppTemplate::ReactVite) {
+        result::Result::Ok(app) => {
+            assert fs::exists("${app.path.view()}/package.json");
+            assert fs::exists("${app.path.view()}/src/App.jsx");
+            assert fs::exists("${app.path.view()}/AGENTS.md");
+        }
+        result::Result::Err(_) => { assert false; }
+    }
+
+    assert extract_deploy_url("✨ Deployment complete! Take a peek over at https://my-app-123.pages.dev\n").equals("https://my-app-123.pages.dev");
+    assert extract_deploy_url("Production: https://cool-site.vercel.app [2s]\n").equals("https://cool-site.vercel.app");
+    assert extract_deploy_url("Website URL: https://neat.netlify.app").equals("https://neat.netlify.app");
+
+    let _ = process::run(["/bin/rm", "-rf", root.view()]);
+}
