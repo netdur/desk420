@@ -35,6 +35,7 @@ import "../store/conversation" as conversation;
 import "../store/prefs" as prefs;
 import "../store/sessions" as sessions;
 import "../ui/browser_pane" as browser_pane;
+import "./app_builder" as app_builder;
 import "./locate" as locate;
 import "./supervisor" as supervisor;
 import "./worktree" as worktree;
@@ -591,8 +592,8 @@ fn _ensure() {
             cli_path: text::from_str(""),
             cli_version: text::from_str(""),
             mcp_summary: text::from_str(""),
-            pending_model: text::from_str(""),
-            pending_effort: text::from_str(""),
+            pending_model: text::from_str(DEFAULT_MODEL_ID),
+            pending_effort: text::from_str(DEFAULT_EFFORT_ID),
             app_active: true,
             notif_asked: false,
             cmd_tx: vec::new::[channel::Channel[_EngineCmd]](),
@@ -830,6 +831,7 @@ fn _drain_ui_on_main(_ctx: *u8) {
                     }
                     _UiUpdate::PromptFinished(sid, res) => {
                         conversation::apply_prompt_result(sid.view(), res);
+                        browser_pane::agent_finish_session(sid.view());
                         if !sid.equals(_STATE.active_sid.view()) {
                             conversation::mark_unread(sid.view());
                         }
@@ -840,6 +842,7 @@ fn _drain_ui_on_main(_ctx: *u8) {
                     }
                     _UiUpdate::TurnError(sid, msg) => {
                         conversation::apply_turn_error(sid.view(), msg.view());
+                        browser_pane::agent_finish_session(sid.view());
                         _merge_change(pending_change, EngineChange::Turn);
                     }
                     _UiUpdate::SessionsLoaded(list) => {
@@ -1417,16 +1420,30 @@ fn _has_parent_traversal_rt(p: str) -> bool {
     return p == ".." || p.has_prefix("../") || p.has_suffix("/..") || p.contains("/../");
 }
 
+fn _is_secret_env_basename(p: str) -> bool {
+    let base: str = path::file_name(p);
+    let low: text::Text = text::from_str(base).lowercased();
+    let b: str = low.view();
+    if b == ".env" { return true; }
+    if b.has_prefix(".env.") {
+        if b == ".env.example" || b == ".env.sample" || b == ".env.template" {
+            return false;
+        }
+        return true;
+    }
+    return false;
+}
+
 // Verify `raw_path` resolves strictly inside `session_cwd` (following symlinks
 // via `/bin/realpath` and failing closed when `session_cwd` is empty or cannot
-// be resolved).
+// be resolved), and never auto-approve reading `.env` / `.env.local` secret files
+// in Custom approval mode.
 fn _is_path_confined_to_cwd(raw_path: str, session_cwd: str) -> bool {
     let p: str = raw_path.trim();
     if p.is_empty() || session_cwd.is_empty() { return false; }
-    // Never auto-approve tilde expansion (`~`, `~/.ssh/...`, `~user/...`).
     if p.has_prefix("~") { return false; }
-    // Reject glob wildcards that could match symlinks or escape via expansion.
     if p.contains("*") || p.contains("?") || p.contains("[") { return false; }
+    if _is_secret_env_basename(p) { return false; }
     guard let option::Option::Some(canon_cwd) = _canonicalize_path_rt(session_cwd) else {
         return false;
     };
@@ -1436,6 +1453,7 @@ fn _is_path_confined_to_cwd(raw_path: str, session_cwd: str) -> bool {
         path::join(base: canon_cwd.view(), child: p)
     };
     if let option::Option::Some(canon_target) = _canonicalize_path_rt(candidate.view()) {
+        if _is_secret_env_basename(canon_target.view()) { return false; }
         return _path_within_dir_rt(canon_target.view(), canon_cwd.view());
     }
     // Target does not exist on disk: reject absolute paths and `..` traversal,
@@ -2070,6 +2088,40 @@ fn _start_and_bootstrap(ref sups: vec::Vec[supervisor::Supervisor], chats_root: 
     }
 }
 
+const DEFAULT_MODEL_ID: str = "grok-4.7-build-fast";
+const DEFAULT_EFFORT_ID: str = "medium";
+
+fn _has_cfg_key(ids: vec::Vec[text::Text], key: str) -> bool {
+    var i: usize = 0 as usize;
+    while i < ids.count() {
+        if let option::Option::Some(p) = ids.at_ptr(i) {
+            if (*p).equals(key) { return true; }
+        }
+        i = i +% (1 as usize);
+    }
+    return false;
+}
+
+fn _opt_supports_value(opts: vec::Vec[types::ConfigOption], cfg_id: str, want_val: str) -> bool {
+    var i: usize = 0 as usize;
+    while i < opts.count() {
+        if let option::Option::Some(co) = opts.at_ptr(i) {
+            if (*co).id.equals(cfg_id) {
+                if (*co).current_value.equals(want_val) { return false; }
+                var j: usize = 0 as usize;
+                while j < (*co).choices.count() {
+                    if let option::Option::Some(ch) = (*co).choices.at_ptr(j) {
+                        if (*ch).value.equals(want_val) { return true; }
+                    }
+                    j = j +% (1 as usize);
+                }
+            }
+        }
+        i = i +% (1 as usize);
+    }
+    return false;
+}
+
 fn _send_set_config_option(sp: *supervisor::Supervisor, sid: str, config_id: str, value: str, ui_tx: channel::Channel[_UiUpdate]) {
     if let option::Option::Some(pc) = (*sp).send_request(
         "session/set_config_option",
@@ -2634,8 +2686,16 @@ fn _worker_main(take args: _WorkerArgs) -> i32 {
                                                     _set_session_cwd(session_modes, current_sid.view(), use_cwd.view());
                                                     default_approval_mode = ApprovalMode::Ask;
                                                     _post_ui(ui_tx, _UiUpdate::ActiveSession(current_sid.clone(), use_cwd));
+                                                    var decoded_opts: vec::Vec[types::ConfigOption] = vec::new::[types::ConfigOption]();
                                                     if let option::Option::Some(co) = rv.value(for_key: "configOptions") {
+                                                        decoded_opts = types::decode_config_options(co);
                                                         _post_ui(ui_tx, _UiUpdate::ConfigOptionsUpdated(current_sid.clone(), types::decode_config_options(co)));
+                                                    }
+                                                    if !_has_cfg_key(pending_cfg_ids, "model") && _opt_supports_value(decoded_opts, "model", DEFAULT_MODEL_ID) {
+                                                        _send_set_config_option(sp, current_sid.view(), "model", DEFAULT_MODEL_ID, ui_tx);
+                                                    }
+                                                    if !_has_cfg_key(pending_cfg_ids, "reasoning_effort") && _opt_supports_value(decoded_opts, "reasoning_effort", DEFAULT_EFFORT_ID) {
+                                                        _send_set_config_option(sp, current_sid.view(), "reasoning_effort", DEFAULT_EFFORT_ID, ui_tx);
                                                     }
                                                     var pk: usize = 0 as usize;
                                                     while pk < pending_cfg_ids.count() {
@@ -2733,8 +2793,16 @@ fn _worker_main(take args: _WorkerArgs) -> i32 {
                                                             pending_cwd = use_cwd.clone();
                                                             _post_ui(ui_tx, _UiUpdate::ActiveSession(sid.clone(), use_cwd.clone()));
                                                         }
+                                                        var decoded_opts: vec::Vec[types::ConfigOption] = vec::new::[types::ConfigOption]();
                                                         if let option::Option::Some(co) = rv.value(for_key: "configOptions") {
+                                                            decoded_opts = types::decode_config_options(co);
                                                             _post_ui(ui_tx, _UiUpdate::ConfigOptionsUpdated(sid.clone(), types::decode_config_options(co)));
+                                                        }
+                                                        if !_has_cfg_key(pending_cfg_ids, "model") && _opt_supports_value(decoded_opts, "model", DEFAULT_MODEL_ID) {
+                                                            _send_set_config_option(sp, sid.view(), "model", DEFAULT_MODEL_ID, ui_tx);
+                                                        }
+                                                        if !_has_cfg_key(pending_cfg_ids, "reasoning_effort") && _opt_supports_value(decoded_opts, "reasoning_effort", DEFAULT_EFFORT_ID) {
+                                                            _send_set_config_option(sp, sid.view(), "reasoning_effort", DEFAULT_EFFORT_ID, ui_tx);
                                                         }
                                                         var pk: usize = 0 as usize;
                                                         while pk < pending_cfg_ids.count() {
@@ -2919,6 +2987,12 @@ fn _worker_main(take args: _WorkerArgs) -> i32 {
                                 } else {
                                     if let option::Option::Some(rv) = resp.result {
                                         _post_ui(ui_tx, _UiUpdate::PromptFinished(entry.session_id.clone(), types::decode_prompt_result(rv)));
+                                        let turn_cwd: text::Text = _get_session_cwd(session_modes, entry.session_id.view());
+                                        if !turn_cwd.is_empty() && !app_builder::template_slug_for_dir(turn_cwd.view()).is_empty() {
+                                            if app_builder::auto_commit_checkpoint(turn_cwd.view(), label: "turn checkpoint") {
+                                                _fetch_local_git_diff(turn_cwd.view(), ui_tx, "");
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -3528,6 +3602,10 @@ fn custom_approval_uses_readonly_allowlist() {
     assert !_should_auto_approve(ApprovalMode::Custom, _make_test_perm(types::ToolKind::Execute, "cat \"/etc/hosts\""), session_cwd: proj.view());
     assert !_should_auto_approve(ApprovalMode::Custom, _make_test_perm(types::ToolKind::Execute, "cat escape.txt"), session_cwd: proj.view());
     assert !_should_auto_approve(ApprovalMode::Custom, _make_test_perm(types::ToolKind::Execute, "cat ../secret.txt"), session_cwd: proj.view());
+    assert !_should_auto_approve(ApprovalMode::Custom, _make_test_perm(types::ToolKind::Read, "", target_path: ".env.local"), session_cwd: proj.view());
+    assert !_should_auto_approve(ApprovalMode::Custom, _make_test_perm(types::ToolKind::Execute, "cat .env.local"), session_cwd: proj.view());
+    assert !_should_auto_approve(ApprovalMode::Custom, _make_test_perm(types::ToolKind::Execute, "cat .env"), session_cwd: proj.view());
+    assert _should_auto_approve(ApprovalMode::Custom, _make_test_perm(types::ToolKind::Read, "", target_path: ".env.example"), session_cwd: proj.view());
 
     // Destructive, mutating, shell-chained, redirected, or arbitrary-code commands are refused.
     assert !_should_auto_approve(ApprovalMode::Custom, _make_test_perm(types::ToolKind::Execute, "find . -delete"), session_cwd: proj.view());

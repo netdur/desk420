@@ -1201,6 +1201,16 @@ fn load_error_message(session_id: str) -> text::Text {
     return text::from_str("");
 }
 
+fn turn_start_ms(session_id: str) -> i64 {
+    _ensure_global();
+    if let option::Option::Some(idx) = _STORE.find_session_index(session_id) {
+        if let option::Option::Some(sp) = _STORE.sessions.at_ptr(idx) {
+            return (*sp).turn_start_ms;
+        }
+    }
+    return 0 as i64;
+}
+
 fn begin_load(session_id: str, cwd: str = "", title: str = "", clear_blocks: bool = false) {
     _ensure_global();
     _STORE.begin_load(session_id, cwd: cwd, title: title, clear_blocks: clear_blocks);

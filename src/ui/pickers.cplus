@@ -86,7 +86,7 @@ fn fill_config(key: str, config_id: str) -> vec::Vec[text::Text] {
             let _ = names.add("Low"); let _ = values.append(text::from_str("low"));
         }
         let want: text::Text = engine::pending_config(config_id);
-        let fallback: i64 = if config_id == "model" { 0 as i64 } else { 1 as i64 };
+        let fallback: i64 = if config_id == "model" { 1 as i64 } else { 2 as i64 };
         sel = fallback;
         var k: usize = 0 as usize;
         while k < values.count() {

@@ -102,6 +102,7 @@ struct SettingsScreen {
     acc_sub: events::SignalSubscription[account::AccountChange],
     status_sub: events::SignalSubscription[engine::EngineStateEvent],
     persist_sub: events::Subscription,
+    pub_pref_sub: events::Subscription,
 }
 
 fn _popup_row(
@@ -137,6 +138,7 @@ impl SettingsScreen {
             acc_sub: events::SignalSubscription[account::AccountChange]::none(),
             status_sub: events::SignalSubscription[engine::EngineStateEvent]::none(),
             persist_sub: events::Subscription::none(),
+            pub_pref_sub: events::Subscription::none(),
         };
     }
 
@@ -182,6 +184,15 @@ impl SettingsScreen {
         }
         if let option::Option::Some(bp2) = m_popup::find("settings:browser_persist") {
             let _bp2: m_popup::Popup = bp2.set_selected_index(if prefs::browser_persist() { 1 as i64 } else { 0 as i64 });
+        }
+        if let option::Option::Some(pp) = m_popup::find("settings:publish_provider") {
+            let _pp: m_popup::Popup = pp.set_selected_index(prefs::publish_provider().to_index());
+        }
+        if let option::Option::Some(pc) = text_field::find("settings:custom_publish_cmd") {
+            if !pc.is_focused() {
+                let cur_pc: text::Text = prefs::custom_publish_cmd();
+                let _pc: text_field::TextField = pc.set_text(cur_pc.view());
+            }
         }
 
         // Permissions
@@ -303,6 +314,33 @@ impl SettingsScreen {
         prefs::set_custom_allowlist(raw.view());
     }
 
+    fn _flush_text_fields(ref this) {
+        if let option::Option::Some(pc) = text_field::find("settings:custom_publish_cmd") {
+            let raw: text::Text = text::from_str(pc.text());
+            if !raw.equals(prefs::custom_publish_cmd().view()) {
+                prefs::set_custom_publish_cmd(raw.view());
+            }
+        }
+        if let option::Option::Some(al) = text_field::find("settings:allowlist") {
+            let raw: text::Text = text::from_str(al.text());
+            if !raw.equals(prefs::custom_allowlist().view()) {
+                prefs::set_custom_allowlist(raw.view());
+            }
+        }
+    }
+
+    fn on_publish_provider_changed(ref this, _sender: *u8) {
+        this._flush_text_fields();
+        guard let option::Option::Some(pp) = m_popup::find("settings:publish_provider") else { return; };
+        prefs::set_publish_provider(prefs::PublishProviderPref::from_index(pp.selected_index()));
+    }
+
+    fn on_save_custom_publish_cmd(ref this, _sender: *u8) {
+        guard let option::Option::Some(pc) = text_field::find("settings:custom_publish_cmd") else { return; };
+        let raw: text::Text = text::from_str(pc.text());
+        prefs::set_custom_publish_cmd(raw.view());
+    }
+
     fn on_open_project_rules(ref this, _sender: *u8) {
         let cwd: text::Text = engine::active_cwd();
         if cwd.is_empty() || cwd.contains(".desk420/chats") { return; }
@@ -415,6 +453,14 @@ impl SettingsScreen: component::Component {
         let _ = access_items.add("Allow (dev)");
         let _ = access_items.add("Ask before connecting");
         let _ = access_items.add("Disabled");
+
+        var pub_provider_items: vocab::TextList = vocab::TextList::new();
+        let _ = pub_provider_items.add(prefs::PublishProviderPref::Unset.label());
+        let _ = pub_provider_items.add(prefs::PublishProviderPref::Cloudflare.label());
+        let _ = pub_provider_items.add(prefs::PublishProviderPref::Vercel.label());
+        let _ = pub_provider_items.add(prefs::PublishProviderPref::Netlify.label());
+        let _ = pub_provider_items.add(prefs::PublishProviderPref::GitHub.label());
+        let _ = pub_provider_items.add(prefs::PublishProviderPref::Custom.label());
 
         var root: core::Node = @ui {
             column(key: "settings:root") {
@@ -802,6 +848,51 @@ impl SettingsScreen: component::Component {
                                 .align(flex::Align::Stretch)
                             })
 
+                            _section("PUBLISHING", "settings:publishing_card", @ui {
+                                column {
+                                    _popup_row(
+                                        "Publish destination",
+                                        "Explicit host used when clicking Publish (never auto-deploys when Not selected)",
+                                        "settings:publish_provider",
+                                        pub_provider_items,
+                                        this.on_publish_provider_changed,
+                                    )
+                                    style::rule()
+                                    column {
+                                        _setting_copy(
+                                            "Custom publish command",
+                                            "Shell command run when destination is Custom command. Placeholders: {dist}, {cwd}, {slug}",
+                                        )
+                                        hstack {
+                                            text_field("", key: "settings:custom_publish_cmd",
+                                            font_size: 12.0f64,
+                                            placeholder: "e.g. fly deploy  or  rsync -az {dist}/ host:/var/www/{slug}",
+                                            on_submit: this.on_save_custom_publish_cmd)
+                                                .grow(1.0f64)
+                                                .shrink(1.0f64)
+                                                .min_width(80.0f64)
+                                                .height(28.0f64)
+                                            text_button("Save", key: "settings:save_custom_publish_cmd",
+                                            font_size: 12.0f64,
+                                            font_weight: vocab::FontWeight::Medium,
+                                            text_color: style::ink(),
+                                            bordered: false,
+                                            corner_radius: vocab::Corners::all(6.0f64),
+                                            on_click: this.on_save_custom_publish_cmd)
+                                                .padding_edge(flex::Edge::Horizontal, 10.0f64)
+                                                .padding_edge(flex::Edge::Vertical, 4.0f64)
+                                                .set_background_color(style::chip())
+                                                .shrink(0.0f64)
+                                        }
+                                        .align(flex::Align::Center)
+                                            .gap(8.0f64)
+                                    }
+                                    .gap(8.0f64)
+                                        .padding(14.0f64)
+                                }
+                                .align(flex::Align::Stretch)
+                            })
+
                             _section("COMPOSER & TRANSCRIPT", "settings:composer_card", @ui {
                                 column {
                                     _popup_row(
@@ -910,8 +1001,14 @@ impl SettingsScreen: component::Lifecycle {
         this.acc_sub = account::watch(this.on_account_changed);
         this.status_sub = engine::watch_status(this.on_status_changed);
         this.persist_sub = events::on(browser_pane::EV_BROWSER_PERSIST_CHANGED, this.on_persist_changed_ev);
+        this.pub_pref_sub = events::on(prefs::EV_PUBLISH_PROVIDER_CHANGED, this.on_persist_changed_ev);
         this._sync();
         engine::refresh_account();
+    }
+    fn on_detach(ref this, why: component::Detach) {
+        if why == component::Detach::Unmount {
+            this._flush_text_fields();
+        }
     }
 }
 

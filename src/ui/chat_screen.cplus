@@ -41,6 +41,7 @@ import "stdlib/path" as path;
 import "stdlib/result" as result;
 import "stdlib/string_set" as string_set;
 import "stdlib/text" as text;
+import "stdlib/time" as time;
 import "stdlib/vec" as vec;
 
 import "../acp/types" as types;
@@ -139,6 +140,7 @@ struct DisplayRow {
     // Browser card & OpenUrlChip target URL
     url: text::Text,
     browser_state: BrowserCardState,
+    browser_count: usize,
     // User message rewind metadata
     user_ordinal: i32,
     rewind_picking: bool,
@@ -162,6 +164,7 @@ fn _empty_row(kind: RowKind, take body: text::Text) -> DisplayRow {
         lang: text::from_str(""),
         url: text::from_str(""),
         browser_state: BrowserCardState::Done,
+        browser_count: 1 as usize,
         user_ordinal: 0 as i32,
         rewind_picking: false,
         reset_label: text::from_str(""),
@@ -305,6 +308,7 @@ fn _same_row(a: *DisplayRow, b: *DisplayRow) -> bool {
     if (*a).user_ordinal != (*b).user_ordinal { return false; }
     if (*a).rewind_picking != (*b).rewind_picking { return false; }
     if (*a).browser_state != (*b).browser_state { return false; }
+    if (*a).browser_count != (*b).browser_count { return false; }
     if !(*a).body.equals((*b).body.view()) { return false; }
     if !(*a).lang.equals((*b).lang.view()) { return false; }
     if !(*a).url.equals((*b).url.view()) { return false; }
@@ -389,7 +393,12 @@ fn _is_browser_tool_name(name: str) -> bool {
         || name.contains("browser_network")
         || name.contains("browser_eval")
         || name.contains("browser_resize")
-        || name.contains("browser_screenshot");
+        || name.contains("browser_screenshot")
+        || name.contains("dev_server_info")
+        || name.contains("dev_server_logs")
+        || name.contains("request_secret")
+        || name.contains("sqlite_schema")
+        || name.contains("sqlite_query");
 }
 
 fn _json_arg_str(raw_json: str, key: str) -> text::Text {
@@ -459,6 +468,15 @@ fn friendly_step_label(title: str, detail: str) -> text::Text {
     if lv.has_prefix("list") || lv.has_prefix("find") || lv.has_prefix("search") || lv.has_prefix("grep") {
         return text::from_str("Exploring project files…");
     }
+    if lv.contains("dev_server") {
+        return text::from_str("Checking local dev server…");
+    }
+    if lv.contains("sqlite_") {
+        return text::from_str("Querying local SQLite database…");
+    }
+    if lv.contains("request_secret") {
+        return text::from_str("Waiting for local secret…");
+    }
     if lv.contains("browser") || lv.has_prefix("opened ") || lv.has_prefix("clicked ") || lv.has_prefix("typed ") || lv.has_prefix("captured ") {
         return text::from_str("Checking live preview…");
     }
@@ -505,6 +523,15 @@ fn browser_card_summary(title: str, raw_input: str) -> text::Text {
     if cv.contains("browser_snapshot") { return text::from_str("Inspected page snapshot"); }
     if cv.contains("browser_resize") { return text::from_str("Resized browser viewport"); }
     if cv.contains("browser_eval") { return text::from_str("Evaluated script in Browser"); }
+    if cv.contains("dev_server_info") { return text::from_str("Checked local dev server"); }
+    if cv.contains("dev_server_logs") { return text::from_str("Read dev server logs"); }
+    if cv.contains("request_secret") {
+        let k: text::Text = _json_arg_str(raw_input, "key");
+        if !k.is_empty() { return "Saved local secret ${k.view()} (.env.local)"; }
+        return text::from_str("Saved local secret (.env.local)");
+    }
+    if cv.contains("sqlite_schema") { return text::from_str("Inspected local SQLite schema"); }
+    if cv.contains("sqlite_query") { return text::from_str("Queried local SQLite database"); }
     if title != "" { return text::from_str(title); }
     return text::from_str("Browser action");
 }
@@ -1029,6 +1056,8 @@ struct ChatScreen {
     panel: panels::TrailingPanel,
     copied_code_key: text::Text,
     copied_timer: services::Cancellable,
+    live_timer: services::Cancellable,
+    live_tick_armed: bool,
     rewind_pick_prompt: i64,
     terminal_text: text::Text,
     preview_text: text::Text,
@@ -1081,6 +1110,8 @@ impl ChatScreen {
             panel: panels::TrailingPanel::new("conv:split", 360.0f64),
             copied_code_key: text::from_str(""),
             copied_timer: services::Cancellable::none(),
+            live_timer: services::Cancellable::none(),
+            live_tick_armed: false,
             rewind_pick_prompt: -1 as i64,
             terminal_text: text::from_str(""),
             preview_text: text::from_str(""),
@@ -1201,9 +1232,17 @@ impl ChatScreen {
                     if let option::Option::Some(tb) = conversation::session_clone_tool_block(sidx, bi) {
                         if !tb.family.equals("SearchTool") {
                             let is_exec: bool = match tb.kind { types::ToolKind::Execute => true, _ => false };
-                            let is_browser: bool = _is_browser_tool_name(tb.title.view())
-                                || _is_browser_tool_name(tb.family.view())
-                                || _is_browser_tool_name(tb.raw_input_json.view());
+                            let is_file_or_exec: bool = match tb.kind {
+                                types::ToolKind::Read => true,
+                                types::ToolKind::Edit => true,
+                                types::ToolKind::Execute => true,
+                                _ => false,
+                            };
+                            let is_browser: bool = !is_file_or_exec && tb.diff_path.is_empty() && (
+                                _is_browser_tool_name(tb.title.view())
+                                    || _is_browser_tool_name(tb.family.view())
+                                    || _is_browser_tool_name(tb.raw_input_json.view())
+                            );
                             let state: StepState = if tb.status.is_failed() {
                                 StepState::Failed
                             } else if tb.status.is_completed() {
@@ -1224,17 +1263,44 @@ impl ChatScreen {
                                 } else {
                                     _first_line(tb.output_text.view())
                                 };
-                                var brow: DisplayRow = _empty_row(RowKind::BrowserCard, detail.clone());
-                                brow.title = summary.clone();
-                                brow.url = b_url;
-                                brow.browser_state = if failed {
-                                    BrowserCardState::Failed
-                                } else if done {
-                                    BrowserCardState::Done
-                                } else {
-                                    BrowserCardState::Running
-                                };
-                                let _ = out_rows.append(brow);
+                                var coalesced: bool = false;
+                                if !failed && out_rows.count() > (0 as usize) {
+                                    let prev_idx: usize = out_rows.count() -% (1 as usize);
+                                    if let option::Option::Some(prev_r) = out_rows.at_ptr(prev_idx) {
+                                        if (*prev_r).kind == RowKind::BrowserCard && (*prev_r).browser_state != BrowserCardState::Failed {
+                                            (*prev_r).browser_count = (*prev_r).browser_count +% (1 as usize);
+                                            let n_act: usize = (*prev_r).browser_count;
+                                            (*prev_r).browser_state = if done {
+                                                BrowserCardState::Done
+                                            } else {
+                                                BrowserCardState::Running
+                                            };
+                                            (*prev_r).title = if done {
+                                                "Verified in Browser · ${n_act} actions"
+                                            } else {
+                                                "Driving Browser · ${n_act} actions"
+                                            };
+                                            (*prev_r).body = "Last: ${summary.view()}";
+                                            if !b_url.is_empty() {
+                                                (*prev_r).url = b_url.clone();
+                                            }
+                                            coalesced = true;
+                                        }
+                                    }
+                                }
+                                if !coalesced {
+                                    var brow: DisplayRow = _empty_row(RowKind::BrowserCard, detail.clone());
+                                    brow.title = summary.clone();
+                                    brow.url = b_url;
+                                    brow.browser_state = if failed {
+                                        BrowserCardState::Failed
+                                    } else if done {
+                                        BrowserCardState::Done
+                                    } else {
+                                        BrowserCardState::Running
+                                    };
+                                    let _ = out_rows.append(brow);
+                                }
                                 let _ = out_steps.append(Step {
                                     title: summary,
                                     detail: detail,
@@ -2935,6 +3001,22 @@ impl ChatScreen {
                     live_txt = friendly_step_label((*last_s).title.view(), (*last_s).detail.view());
                 }
             }
+            let start_ms: i64 = conversation::turn_start_ms(sid);
+            if start_ms > (0 as i64) {
+                let now_ms: i64 = time::now_millis();
+                if now_ms > start_ms {
+                    let elapsed_s: i64 = (now_ms -% start_ms) / (1000 as i64);
+                    if elapsed_s >= (5 as i64) {
+                        if elapsed_s >= (60 as i64) {
+                            let mins: i64 = elapsed_s / (60 as i64);
+                            let rem_s: i64 = elapsed_s % (60 as i64);
+                            live_txt = "${live_txt.view()} · ${mins}m ${rem_s}s";
+                        } else {
+                            live_txt = "${live_txt.view()} · ${elapsed_s}s";
+                        }
+                    }
+                }
+            }
             style::set_label("chat:live_label", live_txt.view());
             let det_lbl: text::Text = if sc <= (1 as usize) {
                 text::from_str("Details")
@@ -2943,6 +3025,15 @@ impl ChatScreen {
             };
             if let option::Option::Some(db) = text_button::find("chat:live_details") {
                 let _db: text_button::TextButton = db.set_title(det_lbl.view());
+            }
+            if !this.live_tick_armed && services::has_main_hop() {
+                this.live_tick_armed = true;
+                this.live_timer = services::after(1.0f64, this._on_live_tick);
+            }
+        } else {
+            if this.live_tick_armed {
+                this.live_timer.cancel();
+                this.live_tick_armed = false;
             }
         }
 
@@ -2961,6 +3052,11 @@ impl ChatScreen {
                 let _ta: text_area::TextArea = ta.set_text(rewound.view());
             }
         }
+    }
+
+    fn _on_live_tick(ref this) {
+        this.live_tick_armed = false;
+        this._sync_status();
     }
 
     fn _sync_status(ref this) {
@@ -4199,6 +4295,9 @@ impl ChatScreen: component::Lifecycle {
 
     fn on_detach(ref this, why: component::Detach) {
         if why == component::Detach::Unmount {
+            this.copied_timer.cancel();
+            this.live_timer.cancel();
+            this.live_tick_armed = false;
             this.browser.disarm();
             this.terminal.disarm();
         }

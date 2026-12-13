@@ -31,6 +31,8 @@ import "../engine/dev_server" as dev_server;
 import "../engine/runtime" as engine;
 import "../store/prefs" as prefs;
 import "../store/sessions" as sessions;
+import "../store/ui_state" as ui_state;
+import "./browser_pane" as browser_pane;
 import "./chat_screen" as chat_screen;
 import "./home_view" as home_view;
 import "./panels" as panels;
@@ -116,7 +118,10 @@ fn _collect_all_items() -> vec::Vec[PaletteItem] {
     _push_action(out, "new_chat", "New Chat", "Start a fresh conversation", shortcut: "⌘N");
     _push_action(out, "new_app", "New Web App (Builder Mode)", "Scaffold an app with auto live preview and one-click publish");
     _push_action(out, "toggle_builder", "Toggle App Builder Mode", "Wide live preview layout with auto dev server");
-    _push_action(out, "publish_app", "Publish App…", "Build and deploy active project via Wrangler, Vercel, or Netlify");
+    _push_action(out, "publish_app", "Publish App…", "Build and deploy active project via Wrangler, Vercel, Netlify, or GitHub");
+    _push_action(out, "publish_github", "Push App to New GitHub Repo", "Commit and push active project to a new private GitHub repo via gh CLI");
+    _push_action(out, "share_tunnel", "Share Live Preview Tunnel", "Expose local dev server via Cloudflare Quick Tunnel (cloudflared)");
+    _push_action(out, "pin_local_app", "Pin / Unpin Local App", "Add or remove active project from My Local Apps on Home");
     _push_action(out, "new_worktree", "New Worktree Run…", "Create an isolated git worktree + branch", shortcut: "⌘⇧N");
     _push_action(out, "compare_worktrees", "Compare 2× Worktrees", "Run the same prompt in two parallel git worktrees");
     _push_action(out, "add_project", "Add Project Folder…", "Link a folder to your sidebar", shortcut: "⌘O");
@@ -289,7 +294,24 @@ impl CommandPaletteScreen {
                     let cwd: text::Text = engine::active_cwd();
                     if !cwd.is_empty() {
                         chat_screen::select_tab("browser");
-                        let _started: bool = app_builder::start_publish(cwd);
+                        browser_pane::trigger_publish_for_cwd(cwd.view());
+                    }
+                } else if id == "publish_github" {
+                    let cwd: text::Text = engine::active_cwd();
+                    if !cwd.is_empty() {
+                        chat_screen::select_tab("browser");
+                        browser_pane::trigger_github_publish_for_cwd(cwd.view());
+                    }
+                } else if id == "share_tunnel" {
+                    let cwd: text::Text = engine::active_cwd();
+                    if !cwd.is_empty() {
+                        chat_screen::select_tab("browser");
+                        browser_pane::trigger_share_for_cwd(cwd.view());
+                    }
+                } else if id == "pin_local_app" {
+                    let cwd: text::Text = engine::active_cwd();
+                    if !cwd.is_empty() {
+                        let _ = ui_state::toggle_pinned_app(cwd.view());
                     }
                 } else if id == "new_worktree" {
                     events::emit(EV_ACTION_WORKTREE);

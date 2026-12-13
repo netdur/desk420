@@ -23,6 +23,7 @@ import "stdlib/fs" as fs;
 import "stdlib/mutex" as mutex;
 import "stdlib/net" as net;
 import "stdlib/option" as option;
+import "stdlib/path" as path;
 import "stdlib/process" as process;
 import "stdlib/result" as result;
 import "stdlib/text" as text;
@@ -31,6 +32,8 @@ import "stdlib/time" as time;
 import "stdlib/url" as url;
 import "stdlib/vec" as vec;
 
+import "../engine/app_builder" as app_builder;
+import "../engine/dev_server" as dev_server;
 import "../ui/browser_pane" as browser_pane;
 import "../version" as version;
 
@@ -294,6 +297,8 @@ enum _MainOp {
     ResizeViewport(text::Text, f64, f64),            // session_id, width, height
     TabsOp(text::Text, text::Text, i64, text::Text), // session_id, action, index, url
     SetActivity(text::Text, text::Text),             // session_id, activity label
+    DevServerInfo(text::Text, bool),                 // session_cwd, auto_start
+    DevServerLogs(text::Text, usize),                // session_cwd, max_lines
 }
 
 struct _MainWork {
@@ -338,6 +343,41 @@ fn _run_main_work(raw: *u8) {
         _MainOp::SetActivity(sid, act) => {
             browser_pane::agent_set_activity(sid.view(), act.view());
             let _ = work.tx.send(_reply_text(true, "ok"));
+            return;
+        }
+        _MainOp::DevServerInfo(cwd, auto_start) => {
+            if cwd.is_empty() {
+                let _ = work.tx.send(_reply_text(false, "No project folder is linked to this conversation."));
+                return;
+            }
+            let can_serve: bool = dev_server::detect_server_kind(cwd.view()) != dev_server::ServerKind::None;
+            var st: dev_server::ServerStatus = dev_server::status_for(cwd.view());
+            if auto_start && can_serve && st == dev_server::ServerStatus::Stopped {
+                dev_server::start_for_project(cwd.view());
+                st = dev_server::ServerStatus::Starting;
+            }
+            let u: text::Text = dev_server::url_for(cwd.view());
+            let port: u16 = dev_server::port_for(cwd.view());
+            let det: text::Text = dev_server::detail_for(cwd.view());
+            let berr: text::Text = dev_server::build_error_for(cwd.view());
+            var m: vec::Vec[json::Member] = vec::new::[json::Member]();
+            let _ = m.append(json::Member::new("cwd", json::Value::text(cwd.view())));
+            let _ = m.append(json::Member::new("status", json::Value::text(dev_server::status_label(st))));
+            let _ = m.append(json::Member::new("url", json::Value::text(u.view())));
+            let _ = m.append(json::Member::new("port", json::Value::number(port as f64)));
+            let _ = m.append(json::Member::new("detail", json::Value::text(det.view())));
+            let _ = m.append(json::Member::new("build_error", json::Value::text(berr.view())));
+            let _ = m.append(json::Member::new("can_serve", json::Value::boolean(can_serve)));
+            let _ = work.tx.send(_reply_text(true, json::Value::object(m).to_text().view()));
+            return;
+        }
+        _MainOp::DevServerLogs(cwd, max_lines) => {
+            if cwd.is_empty() {
+                let _ = work.tx.send(_reply_text(false, "No project folder is linked to this conversation."));
+                return;
+            }
+            let logs: text::Text = dev_server::recent_logs_for(cwd.view(), max_lines: max_lines);
+            let _ = work.tx.send(_reply_text(true, if logs.is_empty() { "(no dev server logs yet)" } else { logs.view() }));
             return;
         }
         _MainOp::OpenUrl(sid, target_url, new_tab) => {
@@ -652,6 +692,58 @@ fn _tools_list_result() -> json::Value {
         _tool_schema_obj(p12, r12),
     ));
 
+    // dev_server_info
+    var p13: vec::Vec[json::Member] = vec::new::[json::Member]();
+    let _ = p13.append(json::Member::new("start", _bool_prop("Set true to start the managed local dev server if stopped")));
+    let _ = tools.append(_tool_def(
+        "dev_server_info",
+        "Get the managed local dev server status, live localhost URL, port, and build error for this project. Do not spawn npm/bun run dev manually; use this tool.",
+        _tool_schema_obj(p13, vec::new::[json::Value]()),
+    ));
+
+    // dev_server_logs
+    var p14: vec::Vec[json::Member] = vec::new::[json::Member]();
+    let _ = p14.append(json::Member::new("max_lines", _num_prop("Maximum number of recent log lines to return (default 60)")));
+    let _ = tools.append(_tool_def(
+        "dev_server_logs",
+        "Read recent stdout and stderr lines from Desk420's managed local dev server for this project.",
+        _tool_schema_obj(p14, vec::new::[json::Value]()),
+    ));
+
+    // request_secret
+    var p15: vec::Vec[json::Member] = vec::new::[json::Member]();
+    let _ = p15.append(json::Member::new("key", _str_prop("Environment variable name (e.g. STRIPE_SECRET_KEY, OPENAI_API_KEY)")));
+    let _ = p15.append(json::Member::new("reason", _str_prop("Short explanation shown to the user for why this secret is needed")));
+    var r15: vec::Vec[json::Value] = vec::new::[json::Value]();
+    let _ = r15.append(json::Value::text("key"));
+    let _ = tools.append(_tool_def(
+        "request_secret",
+        "Securely prompt the user via a masked native macOS dialog for an API key or secret and save it directly to .env.local (gitignored) without exposing the value in chat.",
+        _tool_schema_obj(p15, r15),
+    ));
+
+    // sqlite_schema
+    var p16: vec::Vec[json::Member] = vec::new::[json::Member]();
+    let _ = p16.append(json::Member::new("db_path", _str_prop("Relative path to the SQLite database inside the project (default: data/app.db)")));
+    let _ = tools.append(_tool_def(
+        "sqlite_schema",
+        "Inspect the SQL schema (tables, indexes, columns) of a project-local SQLite database.",
+        _tool_schema_obj(p16, vec::new::[json::Value]()),
+    ));
+
+    // sqlite_query
+    var p17: vec::Vec[json::Member] = vec::new::[json::Member]();
+    let _ = p17.append(json::Member::new("sql", _str_prop("SQL query to execute (read-only SELECT/PRAGMA/WITH/EXPLAIN by default)")));
+    let _ = p17.append(json::Member::new("db_path", _str_prop("Relative path to the SQLite database inside the project (default: data/app.db)")));
+    let _ = p17.append(json::Member::new("allow_write", _bool_prop("Set true only when executing an intentional INSERT/UPDATE/DELETE/CREATE statement")));
+    var r17: vec::Vec[json::Value] = vec::new::[json::Value]();
+    let _ = r17.append(json::Value::text("sql"));
+    let _ = tools.append(_tool_def(
+        "sqlite_query",
+        "Run a SQL query against a project-local SQLite database and return JSON rows.",
+        _tool_schema_obj(p17, r17),
+    ));
+
     var res: vec::Vec[json::Member] = vec::new::[json::Member]();
     let _ = res.append(json::Member::new("tools", json::Value::array(tools)));
     return json::Value::object(res);
@@ -832,7 +924,220 @@ fn _dispatch_tool_call(name: str, args: json::Value, session_id: str, session_cw
         if act.equals("new") && !norm_u.is_empty() { _wait_for_load_settle(session_id); }
         return _text_content_result("Browser tabs:\n${rep.data.view()}");
     }
+    if name == "dev_server_info" {
+        let auto_start: bool = args.field_bool("start", false);
+        let rep: _ToolReply = _call_main(_MainOp::DevServerInfo(text::from_str(session_cwd), auto_start));
+        if !rep.ok { return _text_content_result(rep.data.view(), is_error: true); }
+        return _text_content_result(rep.data.view());
+    }
+    if name == "dev_server_logs" {
+        var max_l: i64 = (args.field_number("max_lines", 60.0f64) as i64);
+        if max_l < (1 as i64) { max_l = 60 as i64; }
+        if max_l > (120 as i64) { max_l = 120 as i64; }
+        let rep: _ToolReply = _call_main(_MainOp::DevServerLogs(text::from_str(session_cwd), max_l as usize));
+        if !rep.ok { return _text_content_result(rep.data.view(), is_error: true); }
+        return _text_content_result(rep.data.view());
+    }
+    if name == "request_secret" {
+        let key: text::Text = args.field_str("key", "");
+        let reason: text::Text = args.field_str("reason", "");
+        if session_cwd.is_empty() || session_cwd.contains(".desk420/chats") {
+            return _text_content_result("No project folder is linked to this conversation.", is_error: true);
+        }
+        if !app_builder::is_valid_secret_key(key.view()) {
+            return _text_content_result("Invalid secret key name. Expected [A-Z_][A-Z0-9_]* (e.g. OPENAI_API_KEY).", is_error: true);
+        }
+        // Check if already configured in .env.local without bothering the user.
+        let existing_keys: vec::Vec[text::Text] = app_builder::list_project_secret_keys(session_cwd);
+        var ki: usize = 0 as usize;
+        while ki < existing_keys.count() {
+            if let option::Option::Some(kp) = existing_keys.at_ptr(ki) {
+                if (*kp).equals(key.view()) {
+                    return _text_content_result("{\"ok\":true,\"status\":\"already_set\",\"key\":\"${key.view()}\",\"path\":\".env.local\"}");
+                }
+            }
+            ki = ki +% (1 as usize);
+        }
+        match _prompt_secret_macos(key.view(), reason.view(), session_cwd) {
+            option::Option::Some(val) => {
+                match app_builder::write_project_secret(session_cwd, key.view(), val.view()) {
+                    result::Result::Ok(_) => {
+                        return _text_content_result("{\"ok\":true,\"status\":\"saved\",\"key\":\"${key.view()}\",\"path\":\".env.local\"}");
+                    }
+                    result::Result::Err(err_msg) => {
+                        return _text_content_result(err_msg.view(), is_error: true);
+                    }
+                }
+            }
+            option::Option::None => {
+                return _text_content_result("{\"ok\":false,\"status\":\"cancelled\",\"key\":\"${key.view()}\"}", is_error: true);
+            }
+        }
+    }
+    if name == "sqlite_schema" {
+        let rel: text::Text = args.field_str("db_path", "data/app.db");
+        match _resolve_project_db_path(session_cwd, rel.view()) {
+            result::Result::Ok(abs_db) => {
+                var argv: vec::Vec[text::Text] = vec::new::[text::Text]();
+                let _ = argv.append(text::from_str("/usr/bin/sqlite3"));
+                let _ = argv.append(text::from_str("-safe"));
+                let _ = argv.append(text::from_str("-readonly"));
+                let _ = argv.append(text::from_str("-cmd"));
+                let _ = argv.append(text::from_str(".timeout 2000"));
+                let _ = argv.append(abs_db);
+                let _ = argv.append(text::from_str(".schema"));
+                let out: process::Output = process::capture(argv);
+                if out.code != (0 as i32) {
+                    return _text_content_result(out.stderr.view().trim(), is_error: true);
+                }
+                let s: str = out.stdout.view().trim();
+                return _text_content_result(if s.is_empty() { "(empty database schema)" } else { s });
+            }
+            result::Result::Err(err_msg) => {
+                return _text_content_result(err_msg.view(), is_error: true);
+            }
+        }
+    }
+    if name == "sqlite_query" {
+        let sql: text::Text = args.field_str("sql", "");
+        let rel: text::Text = args.field_str("db_path", "data/app.db");
+        let allow_write: bool = args.field_bool("allow_write", false);
+        let sql_tr: str = sql.view().trim();
+        if sql_tr.is_empty() {
+            return _text_content_result("Missing required argument: sql", is_error: true);
+        }
+        if sql_tr.has_prefix(".") {
+            return _text_content_result("Refused: sqlite3 dot-commands are not permitted.", is_error: true);
+        }
+        match _resolve_project_db_path(session_cwd, rel.view()) {
+            result::Result::Ok(abs_db) => {
+                var argv: vec::Vec[text::Text] = vec::new::[text::Text]();
+                let _ = argv.append(text::from_str("/usr/bin/sqlite3"));
+                let _ = argv.append(text::from_str("-safe"));
+                if !allow_write {
+                    let _ = argv.append(text::from_str("-readonly"));
+                }
+                let _ = argv.append(text::from_str("-cmd"));
+                let _ = argv.append(text::from_str(".timeout 2000"));
+                let _ = argv.append(text::from_str("-json"));
+                let _ = argv.append(abs_db);
+                let _ = argv.append(sql);
+                let out: process::Output = process::capture(argv);
+                if out.code != (0 as i32) {
+                    let err_s: str = out.stderr.view().trim();
+                    let msg: text::Text = if !allow_write && err_s.contains("readonly") {
+                        text::from_str("Refused (read-only mode): pass allow_write: true for write SQL.")
+                    } else {
+                        text::from_str(err_s)
+                    };
+                    return _text_content_result(msg.view(), is_error: true);
+                }
+                let raw_out: str = out.stdout.view().trim();
+                if raw_out.count() > (16384 as usize) {
+                    var cut_at: usize = 16384 as usize;
+                    while cut_at > (16380 as usize) {
+                        if let option::Option::Some(cut) = raw_out.slice(from: 0 as usize, to: cut_at) {
+                            return _text_content_result("${cut}\n…(truncated)");
+                        }
+                        cut_at = cut_at -% (1 as usize);
+                    }
+                    return _text_content_result("(output exceeded 16KB limit)");
+                }
+                return _text_content_result(if raw_out.is_empty() { "[]" } else { raw_out });
+            }
+            result::Result::Err(err_msg) => {
+                return _text_content_result(err_msg.view(), is_error: true);
+            }
+        }
+    }
     return _text_content_result("Unknown tool: ${name}", is_error: true);
+}
+
+// ───────────────────────────── workspace tool helpers ─────────────────────────────
+
+fn _resolve_project_db_path(session_cwd: str, raw_db_path: str) -> result::Result[text::Text, text::Text] {
+    if session_cwd.is_empty() || session_cwd.contains(".desk420/chats") {
+        return result::Result[text::Text, text::Text]::Err(text::from_str("No project folder is linked to this conversation."));
+    }
+    let rel: str = if raw_db_path.trim().is_empty() { "data/app.db" } else { raw_db_path.trim() };
+    if _contains_parent_traversal(rel) {
+        return result::Result[text::Text, text::Text]::Err(text::from_str("Refused: path traversal is not permitted."));
+    }
+    let joined: text::Text = if rel.has_prefix("/") {
+        text::from_str(rel)
+    } else {
+        path::join(base: session_cwd, child: rel)
+    };
+    guard let option::Option::Some(canon_cwd) = _canonicalize_path(session_cwd) else {
+        return result::Result[text::Text, text::Text]::Err(text::from_str("Project folder could not be resolved."));
+    };
+    guard let option::Option::Some(canon_db) = _canonicalize_path(joined.view()) else {
+        return result::Result[text::Text, text::Text]::Err(text::from_str("SQLite database file not found: ${rel}"));
+    };
+    if !_path_within_dir(canon_db.view(), canon_cwd.view()) {
+        return result::Result[text::Text, text::Text]::Err(text::from_str("Refused: SQLite database must reside inside the project folder."));
+    }
+    return result::Result[text::Text, text::Text]::Ok(canon_db);
+}
+
+fn _escape_applescript_str(s: str) -> text::Text {
+    var out: text::Text = text::new();
+    var i: usize = 0 as usize;
+    while i < s.count() {
+        let b: u8 = match s.byte_at(i) {
+            option::Option::Some(v) => v,
+            option::Option::None => 0 as u8,
+        };
+        if b == ('"' as u8) || b == ('\\' as u8) {
+            let _ = out.append("\\");
+        }
+        if b == (10 as u8) || b == (13 as u8) {
+            let _ = out.append(" ");
+        } else {
+            if let option::Option::Some(ch) = s.slice(from: i, to: i +% (1 as usize)) {
+                let _ = out.append(ch);
+            }
+        }
+        i = i +% (1 as usize);
+    }
+    return out;
+}
+
+fn _prompt_secret_macos(key: str, reason: str, session_cwd: str) -> option::Option[text::Text] {
+    let ek: text::Text = _escape_applescript_str(key);
+    let raw_r: str = if reason.trim().is_empty() {
+        "Enter value to save into .env.local (never shared in chat):"
+    } else {
+        reason.trim()
+    };
+    let capped_r: str = if raw_r.count() > (180 as usize) {
+        match raw_r.slice(from: 0 as usize, to: 180 as usize) {
+            option::Option::Some(s) => s,
+            option::Option::None => raw_r,
+        }
+    } else {
+        raw_r
+    };
+    let er: text::Text = _escape_applescript_str(capped_r);
+    let target_env: text::Text = path::join(base: session_cwd, child: ".env.local");
+    let et: text::Text = _escape_applescript_str(target_env.view());
+    let script: text::Text = "text returned of (display dialog \"Key: ${ek.view()}\\nTarget: ${et.view()}\\n\\n${er.view()}\" with title \"Desk420 · Save Local Secret\" default answer \"\" with hidden answer buttons {\"Cancel\", \"Save to .env.local\"} default button \"Save to .env.local\")";
+    var argv: vec::Vec[text::Text] = vec::new::[text::Text]();
+    let _ = argv.append(text::from_str("/usr/bin/osascript"));
+    let _ = argv.append(text::from_str("-e"));
+    let _ = argv.append(script);
+    let out: process::Output = process::capture(argv);
+    if out.code != (0 as i32) {
+        return option::Option[text::Text]::None;
+    }
+    var val: str = out.stdout.view();
+    if val.has_suffix("\n") {
+        if let option::Option::Some(r) = val.slice(from: 0 as usize, to: val.count() -% (1 as usize)) {
+            val = r;
+        }
+    }
+    if val.is_empty() { return option::Option[text::Text]::None; }
+    return option::Option[text::Text]::Some(text::from_str(val));
 }
 
 fn _ok_envelope(take id_val: json::Value, take res: json::Value) -> text::Text {
@@ -1567,4 +1872,56 @@ fn fast_base64_matches_rfc4648_and_scales_linearly() {
     // 1,048,576 bytes -> ceil(1048576 / 3) * 4 = 1,398,104 base64 chars.
     assert enc.count() == (1398104 as usize);
     assert dt < (2000 as i64);
+}
+
+#[test]
+fn workspace_mcp_tools_sqlite_confinement_and_readonly_guard() {
+    let tools_json: text::Text = _tools_list_result().to_text();
+    assert tools_json.contains("\"dev_server_info\"");
+    assert tools_json.contains("\"dev_server_logs\"");
+    assert tools_json.contains("\"request_secret\"");
+    assert tools_json.contains("\"sqlite_schema\"");
+    assert tools_json.contains("\"sqlite_query\"");
+
+    let pid: i32 = process::current_id();
+    let root: text::Text = "/tmp/desk420-mcp-sql-test-${pid}";
+    let _ = process::run(["/bin/rm", "-rf", root.view()]);
+    let _ = fs::create_dir_all("${root.view()}/data");
+    let db_p: text::Text = "${root.view()}/data/app.db";
+    let _ = process::run(["/usr/bin/sqlite3", db_p.view(), "CREATE TABLE notes(id INTEGER PRIMARY KEY, body TEXT); INSERT INTO notes(body) VALUES ('hello');"]);
+
+    match _resolve_project_db_path(root.view(), "data/app.db") {
+        result::Result::Ok(p) => { assert p.view().has_suffix("/data/app.db"); }
+        result::Result::Err(_) => { assert false; }
+    }
+    match _resolve_project_db_path(root.view(), "../outside.db") {
+        result::Result::Ok(_) => { assert false; }
+        result::Result::Err(_) => {}
+    }
+
+    // Read-only SELECT succeeds.
+    let req: str = "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\",\"params\":{\"name\":\"sqlite_query\",\"arguments\":{\"sql\":\"SELECT body FROM notes\"}}}";
+    if let option::Option::Some(resp) = handle_jsonrpc(req, session_id: "s1", session_cwd: root.view()) {
+        assert resp.contains("hello");
+    } else {
+        assert false;
+    }
+
+    // Dot-command shell escape is refused even with allow_write: true.
+    let dot_req: str = "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"tools/call\",\"params\":{\"name\":\"sqlite_query\",\"arguments\":{\"sql\":\".shell echo pwned\",\"allow_write\":true}}}";
+    if let option::Option::Some(resp) = handle_jsonrpc(dot_req, session_id: "s1", session_cwd: root.view()) {
+        assert resp.contains("\"isError\":true");
+    } else {
+        assert false;
+    }
+
+    // WITH ... DELETE write bypass is blocked by SQLite -readonly VFS.
+    let cte_req: str = "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"tools/call\",\"params\":{\"name\":\"sqlite_query\",\"arguments\":{\"sql\":\"WITH x AS (SELECT 1) DELETE FROM notes\"}}}";
+    if let option::Option::Some(resp) = handle_jsonrpc(cte_req, session_id: "s1", session_cwd: root.view()) {
+        assert resp.contains("\"isError\":true");
+    } else {
+        assert false;
+    }
+
+    let _ = process::run(["/bin/rm", "-rf", root.view()]);
 }

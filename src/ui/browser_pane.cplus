@@ -12,10 +12,12 @@ import "facet/facet" as core;
 import "facet/gestures" as gestures;
 import "facet/icons" as icons;
 import "facet/mount" as mount;
+import "facet/popup" as m_popup;
 import "facet/services" as services;
 import "facet/symbol" as m_symbol;
 import "facet/text_button" as m_text_button;
 import "facet/text_field" as m_text_field;
+import "facet/theme" as ftheme;
 import "facet/vocabulary" as vocab;
 import "facet/web" as m_web;
 import "facet/web_driver" as web_driver;
@@ -36,14 +38,16 @@ import "webkit/webkit" as wk;
 import "../engine/app_builder" as app_builder;
 import "../engine/dev_server" as dev_server;
 import "../store/prefs" as prefs;
+import "../store/ui_state" as ui_state;
 import "./panels" as panels;
 import "./style" as style;
 
 const CONSOLE_CAPTURE_JS: str = "(function(){if(window.__d420_hooked)return;window.__d420_hooked=true;window.__d420_logs=[];window.__d420_net=[];window.__d420_err_count=0;function push(lvl,args){try{var s=Array.prototype.map.call(args,function(a){if(typeof a==='string')return a;try{return JSON.stringify(a);}catch(e){return String(a);}}).join(' ');window.__d420_logs.push('['+lvl+'] '+s);if(lvl==='error'||lvl==='uncaught'||lvl==='rejection'||lvl==='network'){window.__d420_err_count=(window.__d420_err_count||0)+1;}if(window.__d420_logs.length>200)window.__d420_logs.shift();}catch(e){}}function pushNet(entry){try{window.__d420_net.push(entry);if(window.__d420_net.length>100)window.__d420_net.shift();}catch(e){}}['log','warn','error','info'].forEach(function(m){var orig=console[m];console[m]=function(){push(m,arguments);if(orig)orig.apply(console,arguments);};});window.addEventListener('error',function(e){push('uncaught',[e.message||String(e)]);});window.addEventListener('unhandledrejection',function(e){push('rejection',[e.reason?String(e.reason):'unhandled rejection']);});var origFetch=window.fetch;if(origFetch){window.fetch=function(){var u=arguments[0]&&arguments[0].url?arguments[0].url:String(arguments[0]||'');var m=(arguments[1]&&arguments[1].method)||'GET';var t0=Date.now();return origFetch.apply(this,arguments).then(function(r){var dt=Date.now()-t0;if(!r.ok){push('network',['HTTP '+r.status+' '+m+' '+u]);pushNet({kind:'fetch',method:m,url:u,status:r.status,ms:dt,failed:true});}else if(dt>=500){pushNet({kind:'fetch',method:m,url:u,status:r.status,ms:dt,slow:true});}return r;},function(err){var dt=Date.now()-t0;push('network',['FAILED '+m+' '+u+': '+String(err)]);pushNet({kind:'fetch',method:m,url:u,status:0,ms:dt,failed:true,error:String(err)});throw err;});};}if(window.XMLHttpRequest){var xo=XMLHttpRequest.prototype.open;var xs=XMLHttpRequest.prototype.send;XMLHttpRequest.prototype.open=function(m,u){this.__d420_m=m;this.__d420_u=String(u||'');return xo.apply(this,arguments);};XMLHttpRequest.prototype.send=function(){var self=this;var t0=Date.now();self.addEventListener('loadend',function(){var dt=Date.now()-t0;if(self.status===0||self.status>=400){push('network',['HTTP '+self.status+' '+(self.__d420_m||'GET')+' '+(self.__d420_u||'')]);pushNet({kind:'xhr',method:self.__d420_m||'GET',url:self.__d420_u||'',status:self.status,ms:dt,failed:true});}else if(dt>=500){pushNet({kind:'xhr',method:self.__d420_m||'GET',url:self.__d420_u||'',status:self.status,ms:dt,slow:true});}});return xs.apply(this,arguments);};}window.__d420_errors_report=function(){var errs=(window.__d420_logs||[]).filter(function(l){return l.indexOf('[error]')===0||l.indexOf('[uncaught]')===0||l.indexOf('[rejection]')===0||l.indexOf('[network]')===0;}).slice(-12);var nets=(window.__d420_net||[]).filter(function(n){return n&&n.failed;}).slice(-8);var out='Fix these browser errors on '+location.href+':\\n';if(errs.length){out+='\\nConsole / runtime errors:\\n```\\n'+errs.join('\\n')+'\\n```\\n';}if(nets.length){out+='\\nFailed network requests:\\n';nets.forEach(function(n){out+='- '+n.method+' '+n.url+' -> HTTP '+n.status+' ('+n.ms+'ms)'+(n.error?' '+n.error:'')+'\\n';});}window.__d420_err_count=0;return out;};})();";
 
 // Interactive DOM element picker mounted in an isolated Shadow-DOM overlay so
-// the user can click any element on a page and drop its selector + context into Grok.
-const ELEMENT_PICKER_JS: str = "(function(){if(window.__d420_picker)return;var on=false,host,sr,box,lbl,prevCur='';function ensure(){if(host&&host.isConnected)return true;var root=document.documentElement||document.body;if(!root)return false;host=document.createElement('div');host.id='__d420_picker_host';host.style.cssText='position:fixed;inset:0;pointer-events:none;z-index:2147483647;margin:0;padding:0;border:0;';sr=host.attachShadow({mode:'open'});var st=document.createElement('style');st.textContent=':host{all:initial;position:fixed;inset:0;pointer-events:none;z-index:2147483647;font-family:-apple-system,BlinkMacSystemFont,system-ui,monospace;}#b{position:fixed;border:2px solid #c9f257;background:rgba(201,242,87,.14);border-radius:4px;box-shadow:0 0 0 2px rgba(17,19,21,.55);display:none;box-sizing:border-box;}#l{position:fixed;background:#111315;color:#c9f257;border:1px solid rgba(201,242,87,.65);font-size:11px;font-weight:600;padding:2px 7px;border-radius:5px;white-space:nowrap;display:none;box-shadow:0 4px 12px rgba(0,0,0,.4);}';sr.appendChild(st);box=document.createElement('div');box.id='b';lbl=document.createElement('div');lbl.id='l';sr.appendChild(box);sr.appendChild(lbl);root.appendChild(host);return true;}function cssEsc(s){return String(s).replace(/([^a-zA-Z0-9_-])/g,'\\\\$1');}function selectorFor(el){if(!el||el.nodeType!==1)return '';if(el.id)return '#'+cssEsc(el.id);var parts=[];var cur=el;while(cur&&cur.nodeType===1&&parts.length<4){var p=cur.tagName.toLowerCase();if(cur.id){parts.unshift('#'+cssEsc(cur.id));break;}var cls=(typeof cur.className==='string'?cur.className:'').trim().split(/\\s+/).filter(Boolean).slice(0,2);if(cls.length){p+='.'+cls.map(cssEsc).join('.');}var sibs=cur.parentElement?Array.prototype.filter.call(cur.parentElement.children,function(c){return c.tagName===cur.tagName;}):[];if(sibs.length>1){p+=':nth-of-type('+(sibs.indexOf(cur)+1)+')';}parts.unshift(p);if(cur.tagName==='BODY'||cur.tagName==='HTML')break;cur=cur.parentElement;}return parts.join(' > ');}function shortTag(el){var s=el.tagName.toLowerCase();if(el.id)s+='#'+el.id;else{var c=(typeof el.className==='string'?el.className:'').trim().split(/\\s+/).filter(Boolean)[0];if(c)s+='.'+c;}return s;}function onMove(e){if(!on||!ensure())return;var el=document.elementFromPoint(e.clientX,e.clientY);if(!el||el.id==='__d420_picker_host'||el.id==='__d420_hud_host')return;var r=el.getBoundingClientRect();box.style.display='block';box.style.left=r.left+'px';box.style.top=r.top+'px';box.style.width=r.width+'px';box.style.height=r.height+'px';lbl.textContent='<'+shortTag(el)+'> '+Math.round(r.width)+'x'+Math.round(r.height);lbl.style.display='block';var ly=r.top>=26?r.top-24:Math.min(window.innerHeight-24,r.bottom+4);lbl.style.left=Math.max(4,Math.min(window.innerWidth-180,r.left))+'px';lbl.style.top=Math.max(4,ly)+'px';}function onClick(e){if(!on)return;e.preventDefault();e.stopPropagation();e.stopImmediatePropagation();var el=document.elementFromPoint(e.clientX,e.clientY);stop();if(!el)return;var r=el.getBoundingClientRect();var cs=window.getComputedStyle?window.getComputedStyle(el):null;var sty=cs?('font '+cs.fontSize+' · color '+cs.color+' · bg '+cs.backgroundColor+' · pad '+cs.padding+' · radius '+cs.borderRadius):'';var txt=(el.innerText||el.textContent||'').replace(/\\s+/g,' ').trim().slice(0,120);var html=(el.outerHTML||'').replace(/\\s+/g,' ').trim().slice(0,280);window.__d420_picked=JSON.stringify({url:location.href,selector:selectorFor(el),tag:el.tagName.toLowerCase(),text:txt,style:sty,width:Math.round(r.width),height:Math.round(r.height),html:html});}function onKey(e){if(!on)return;if(e.key==='Escape'){e.preventDefault();e.stopPropagation();stop();window.__d420_picked='__CANCELLED__';}}function start(){if(on)return;on=true;window.__d420_picked='';ensure();prevCur=document.documentElement.style.cursor||'';document.documentElement.style.cursor='crosshair';window.addEventListener('mousemove',onMove,true);window.addEventListener('click',onClick,true);window.addEventListener('keydown',onKey,true);}function stop(){if(!on)return;on=false;document.documentElement.style.cursor=prevCur;window.removeEventListener('mousemove',onMove,true);window.removeEventListener('click',onClick,true);window.removeEventListener('keydown',onKey,true);if(box)box.style.display='none';if(lbl)lbl.style.display='none';}function poll(){var v=window.__d420_picked||'';if(v)window.__d420_picked='';return v;}window.__d420_picker={start:start,stop:stop,active:function(){return on;},poll:poll};})();";
+// the user can click any element on a page and drop its React `_debugSource`
+// (`file:line:col`), component name, CSS selector, computed styles & HTML into Grok.
+const ELEMENT_PICKER_JS: str = "(function(){if(window.__d420_picker)return;var on=false,host,sr,box,lbl,prevCur='';function ensure(){if(host&&host.isConnected)return true;var root=document.documentElement||document.body;if(!root)return false;host=document.createElement('div');host.id='__d420_picker_host';host.style.cssText='position:fixed;inset:0;pointer-events:none;z-index:2147483647;margin:0;padding:0;border:0;';sr=host.attachShadow({mode:'open'});var st=document.createElement('style');st.textContent=':host{all:initial;position:fixed;inset:0;pointer-events:none;z-index:2147483647;font-family:-apple-system,BlinkMacSystemFont,system-ui,monospace;}#b{position:fixed;border:2px solid #c9f257;background:rgba(201,242,87,.14);border-radius:4px;box-shadow:0 0 0 2px rgba(17,19,21,.55);display:none;box-sizing:border-box;}#l{position:fixed;background:#111315;color:#c9f257;border:1px solid rgba(201,242,87,.65);font-size:11px;font-weight:600;padding:2px 7px;border-radius:5px;white-space:nowrap;display:none;box-shadow:0 4px 12px rgba(0,0,0,.4);}';sr.appendChild(st);box=document.createElement('div');box.id='b';lbl=document.createElement('div');lbl.id='l';sr.appendChild(box);sr.appendChild(lbl);root.appendChild(host);return true;}function cssEsc(s){return String(s).replace(/([^a-zA-Z0-9_-])/g,'\\\\$1');}function selectorFor(el){if(!el||el.nodeType!==1)return '';if(el.id)return '#'+cssEsc(el.id);var parts=[];var cur=el;while(cur&&cur.nodeType===1&&parts.length<4){var p=cur.tagName.toLowerCase();if(cur.id){parts.unshift('#'+cssEsc(cur.id));break;}var cls=(typeof cur.className==='string'?cur.className:'').trim().split(/\\s+/).filter(Boolean).slice(0,2);if(cls.length){p+='.'+cls.map(cssEsc).join('.');}var sibs=cur.parentElement?Array.prototype.filter.call(cur.parentElement.children,function(c){return c.tagName===cur.tagName;}):[];if(sibs.length>1){p+=':nth-of-type('+(sibs.indexOf(cur)+1)+')';}parts.unshift(p);if(cur.tagName==='BODY'||cur.tagName==='HTML')break;cur=cur.parentElement;}return parts.join(' > ');}function shortTag(el){var s=el.tagName.toLowerCase();if(el.id)s+='#'+el.id;else{var c=(typeof el.className==='string'?el.className:'').trim().split(/\\s+/).filter(Boolean)[0];if(c)s+='.'+c;}return s;}function reactInfo(el){try{var k=Object.keys(el).find(function(x){return x.indexOf('__reactFiber$')===0||x.indexOf('__reactInternalInstance$')===0;});if(!k)return {source:'',component:''};var f=el[k],src='',comp='',hops=0;while(f&&hops<10){if(!src&&f._debugSource&&f._debugSource.fileName){var fn=String(f._debugSource.fileName);var idx=fn.indexOf('/src/');if(idx>=0)fn=fn.slice(idx+1);src=fn+':'+(f._debugSource.lineNumber||1)+(f._debugSource.columnNumber?':'+f._debugSource.columnNumber:'');}if(!comp&&f._debugOwner&&f._debugOwner.type){comp=f._debugOwner.type.displayName||f._debugOwner.type.name||'';}if(!comp&&typeof f.type==='function'){comp=f.type.displayName||f.type.name||'';}if(src&&comp)break;f=f.return;hops++;}return {source:src,component:comp};}catch(e){return {source:'',component:''};}}function onMove(e){if(!on||!ensure())return;var el=document.elementFromPoint(e.clientX,e.clientY);if(!el||el.id==='__d420_picker_host'||el.id==='__d420_hud_host')return;var r=el.getBoundingClientRect();box.style.display='block';box.style.left=r.left+'px';box.style.top=r.top+'px';box.style.width=r.width+'px';box.style.height=r.height+'px';var ri=reactInfo(el);var tagTxt='<'+shortTag(el)+'>';if(ri.component)tagTxt+=' · '+ri.component;if(ri.source)tagTxt+=' ('+ri.source.split('/').pop()+')';lbl.textContent=tagTxt+' '+Math.round(r.width)+'x'+Math.round(r.height);lbl.style.display='block';var ly=r.top>=26?r.top-24:Math.min(window.innerHeight-24,r.bottom+4);lbl.style.left=Math.max(4,Math.min(window.innerWidth-220,r.left))+'px';lbl.style.top=Math.max(4,ly)+'px';}function onClick(e){if(!on)return;e.preventDefault();e.stopPropagation();e.stopImmediatePropagation();var el=document.elementFromPoint(e.clientX,e.clientY);stop();if(!el)return;var r=el.getBoundingClientRect();var cs=window.getComputedStyle?window.getComputedStyle(el):null;var sty=cs?('font '+cs.fontSize+' · color '+cs.color+' · bg '+cs.backgroundColor+' · pad '+cs.padding+' · radius '+cs.borderRadius):'';var txt=(el.innerText||el.textContent||'').replace(/\\s+/g,' ').trim().slice(0,120);var html=(el.outerHTML||'').replace(/\\s+/g,' ').trim().slice(0,280);var ri=reactInfo(el);window.__d420_picked=JSON.stringify({url:location.href,source:ri.source,component:ri.component,selector:selectorFor(el),tag:el.tagName.toLowerCase(),text:txt,style:sty,width:Math.round(r.width),height:Math.round(r.height),html:html});}function onKey(e){if(!on)return;if(e.key==='Escape'){e.preventDefault();e.stopPropagation();stop();window.__d420_picked='__CANCELLED__';}}function start(){if(on)return;on=true;window.__d420_picked='';ensure();prevCur=document.documentElement.style.cursor||'';document.documentElement.style.cursor='crosshair';window.addEventListener('mousemove',onMove,true);window.addEventListener('click',onClick,true);window.addEventListener('keydown',onKey,true);}function stop(){if(!on)return;on=false;document.documentElement.style.cursor=prevCur;window.removeEventListener('mousemove',onMove,true);window.removeEventListener('click',onClick,true);window.removeEventListener('keydown',onKey,true);if(box)box.style.display='none';if(lbl)lbl.style.display='none';}function poll(){var v=window.__d420_picked||'';if(v)window.__d420_picked='';return v;}window.__d420_picker={start:start,stop:stop,active:function(){return on;},poll:poll};})();";
 
 // Isolated Shadow-DOM visual HUD mounted on `document.documentElement` (outside
 // `document.body`) so page CSS never interferes, clicks pass through, and
@@ -150,6 +154,7 @@ struct _BrowserState {
     history: vec::Vec[HistoryEntry],
     history_loaded: bool,
     history_open: bool,
+    logs_open: bool,
     history_path_override: text::Text,
     pick_mode: bool,
     error_count: i64,
@@ -157,6 +162,7 @@ struct _BrowserState {
     agent_viewport_active: bool,
     publish_banner: text::Text,
     publish_live_url: text::Text,
+    publish_banner_cwd: text::Text,
     pending_composer_payload: text::Text,
     poll_timer: services::Cancellable,
 }
@@ -194,6 +200,7 @@ fn _ensure_state() {
             history: vec::new::[HistoryEntry](),
             history_loaded: false,
             history_open: false,
+            logs_open: false,
             history_path_override: text::from_str(""),
             pick_mode: false,
             error_count: 0 as i64,
@@ -201,6 +208,7 @@ fn _ensure_state() {
             agent_viewport_active: false,
             publish_banner: text::from_str(""),
             publish_live_url: text::from_str(""),
+            publish_banner_cwd: text::from_str(""),
             pending_composer_payload: text::from_str(""),
             poll_timer: services::Cancellable::none(),
         };
@@ -227,6 +235,8 @@ fn format_picked_element_prompt(raw_json: str) -> text::Text {
         return text::from_str("");
     };
     let page_url: text::Text = v.field_str("url", "");
+    let src_loc: text::Text = v.field_str("source", "");
+    let comp: text::Text = v.field_str("component", "");
     let sel: text::Text = v.field_str("selector", "");
     let tag: text::Text = v.field_str("tag", "element");
     let txt: text::Text = v.field_str("text", "");
@@ -239,6 +249,15 @@ fn format_picked_element_prompt(raw_json: str) -> text::Text {
     } else {
         "Selected browser element on ${page_url.view()}:\n"
     };
+    if !src_loc.is_empty() {
+        if !comp.is_empty() {
+            let _ = out.append("- Source: `${src_loc.view()}` (`<${comp.view()}>`)\n");
+        } else {
+            let _ = out.append("- Source: `${src_loc.view()}`\n");
+        }
+    } else if !comp.is_empty() {
+        let _ = out.append("- Component: `<${comp.view()}>`\n");
+    }
     if !sel.is_empty() {
         let _ = out.append("- Selector: `<${tag.view()}>` (`${sel.view()}`) · ${w}×${h}px\n");
     } else {
@@ -1117,20 +1136,26 @@ fn _sync_builder_bar() {
     _ensure_state();
     let cwd: text::Text = _STATE.active_cwd.clone();
     let can_serve: bool = dev_server::detect_server_kind(cwd.view()) != dev_server::ServerKind::None;
-    let ds: dev_server::ServerStatus = dev_server::status();
+    let ds: dev_server::ServerStatus = dev_server::status_for(cwd.view());
     let ds_running: bool = ds == dev_server::ServerStatus::Running;
     let ds_busy: bool = ds == dev_server::ServerStatus::Starting || ds == dev_server::ServerStatus::Installing;
-    let ds_url: text::Text = dev_server::current_url();
-    let ds_err: text::Text = dev_server::build_error();
+    let ds_url: text::Text = dev_server::url_for(cwd.view());
+    let ds_err: text::Text = dev_server::build_error_for(cwd.view());
 
-    let det: text::Text = dev_server::status_detail();
+    let det: text::Text = dev_server::detail_for(cwd.view());
     let srv_lbl: text::Text = if ds_running && !ds_url.is_empty() {
         var port_tag: text::Text = text::from_str("Live");
         if let option::Option::Some(col) = ds_url.view().find("://") {
             let after: usize = col +% (3 as usize);
             if let option::Option::Some(rest) = ds_url.view().slice(from: after, to: ds_url.count()) {
                 if let option::Option::Some(pcol) = rest.find(":") {
-                    if let option::Option::Some(ps) = rest.slice(from: pcol, to: rest.count()) {
+                    if let option::Option::Some(ps_raw) = rest.slice(from: pcol, to: rest.count()) {
+                        var ps: str = ps_raw;
+                        if let option::Option::Some(sl) = ps_raw.find("/") {
+                            if let option::Option::Some(trimmed) = ps_raw.slice(from: 0 as usize, to: sl) {
+                                ps = trimmed;
+                            }
+                        }
                         port_tag = "Live ${ps}";
                     }
                 }
@@ -1184,15 +1209,72 @@ fn _sync_builder_bar() {
         core::set_background_color(n, if bm { style::lime_wash() } else { vocab::Color::clear() });
     }
 
-    // Publish button
+    // Dev-server Logs drawer toggle
+    let logs_on: bool = _STATE.logs_open;
+    if let option::Option::Some(sym) = m_symbol::find("web:logs_btn:sym") {
+        let _s: m_symbol::Symbol = sym.set_color(if logs_on { style::lime_text() } else { style::muted() });
+    }
+    if let option::Option::Some(n) = mount::find("web:logs_btn") {
+        core::set_background_color(n, if logs_on { style::lime_wash() } else { vocab::Color::clear() });
+    }
+    style::show("web:logs_btn", can_serve || ds_running || ds_busy);
+    if logs_on {
+        let recent: text::Text = dev_server::recent_logs_for(cwd.view(), max_lines: 40 as usize);
+        style::set_label("web:logs_body", if recent.is_empty() { "No dev server output yet." } else { recent.view() });
+    }
+    style::show("web:logs_panel", logs_on);
+
+    // Pin as local app toggle
+    let is_real_proj: bool = !cwd.is_empty() && !cwd.contains(".desk420/chats");
+    let pinned: bool = is_real_proj && ui_state::is_app_pinned(cwd.view());
+    if let option::Option::Some(sym) = m_symbol::find("web:pin_btn:sym") {
+        let _s: m_symbol::Symbol = sym.set_color(if pinned { style::lime_text() } else { style::muted() });
+    }
+    if let option::Option::Some(n) = mount::find("web:pin_btn") {
+        core::set_background_color(n, if pinned { style::lime_wash() } else { vocab::Color::clear() });
+    }
+    style::show("web:pin_btn", is_real_proj && (can_serve || pinned));
+
+    // Share preview tunnel button (cloudflared) — scoped to this project's dev URL
+    let tun_target: text::Text = app_builder::share_tunnel_target_url();
+    let tun_matches: bool = !ds_url.is_empty() && _same_url(tun_target.view(), ds_url.view());
+    let tun_on: bool = app_builder::share_tunnel_running() && tun_matches;
+    let tun_starting: bool = app_builder::share_tunnel_starting() && tun_matches;
+    if let option::Option::Some(shb) = m_text_button::find("web:share_btn") {
+        let sh_lbl: str = if tun_starting {
+            "Sharing…"
+        } else if tun_on {
+            "Stop share"
+        } else {
+            "Share"
+        };
+        let _shb: m_text_button::TextButton = shb
+            .set_title(sh_lbl)
+            .set_text_color(if tun_on { style::lime_text() } else { style::ink() });
+    }
+    if let option::Option::Some(sn) = mount::find("web:share_btn") {
+        core::set_background_color(sn, if tun_on { style::lime_wash() } else { style::chip() });
+    }
+    style::show("web:share_btn", ds_running || tun_on || tun_starting);
+
+    // Publish target picker & Publish button
+    let pub_pref: prefs::PublishProviderPref = prefs::publish_provider();
+    if let option::Option::Some(pt) = m_popup::find("web:pub_target") {
+        let _pt: m_popup::Popup = pt.set_selected_index(pub_pref.to_index());
+    }
+    style::set_label("web:pub_target:value", pub_pref.short_label());
+    let show_pub: bool = can_serve || is_real_proj;
+    style::show("web:pub_target_wrap", show_pub);
+
     let pub_busy: bool = app_builder::publish_in_flight();
     if let option::Option::Some(pb) = m_text_button::find("web:publish_btn") {
         let _pb: m_text_button::TextButton = pb.set_title(if pub_busy { "Publishing…" } else { "Publish" });
     }
-    style::show("web:publish_btn", can_serve || !cwd.contains(".desk420/chats") && !cwd.is_empty());
+    style::show("web:publish_btn", show_pub);
 
-    // Publish result banner
-    let has_pub_banner: bool = !_STATE.publish_banner.is_empty();
+    // Publish / Share result banner (scoped to originating project)
+    let banner_for_here: bool = _STATE.publish_banner_cwd.is_empty() || _STATE.publish_banner_cwd.equals(cwd.view());
+    let has_pub_banner: bool = banner_for_here && !_STATE.publish_banner.is_empty();
     if has_pub_banner {
         style::set_label("web:pub_label", _STATE.publish_banner.view());
     }
@@ -1202,8 +1284,10 @@ fn _sync_builder_bar() {
 
 struct BrowserPane {
     persist_sub: events::Subscription,
+    pub_pref_sub: events::Subscription,
     dev_sub: events::SignalSubscription[dev_server::DevServerChange],
     pub_sub: events::SignalSubscription[u64],
+    tun_sub: events::SignalSubscription[u64],
 }
 
 impl BrowserPane {
@@ -1211,8 +1295,10 @@ impl BrowserPane {
         _ensure_state();
         return BrowserPane {
             persist_sub: events::Subscription::none(),
+            pub_pref_sub: events::Subscription::none(),
             dev_sub: events::SignalSubscription[dev_server::DevServerChange]::none(),
             pub_sub: events::SignalSubscription[u64]::none(),
+            tun_sub: events::SignalSubscription[u64]::none(),
         };
     }
 
@@ -1286,6 +1372,14 @@ impl BrowserPane {
     }
 
     fn build(ref this) -> core::Node {
+        var pub_items: vocab::TextList = vocab::TextList::new();
+        let _ = pub_items.add(prefs::PublishProviderPref::Unset.label());
+        let _ = pub_items.add(prefs::PublishProviderPref::Cloudflare.label());
+        let _ = pub_items.add(prefs::PublishProviderPref::Vercel.label());
+        let _ = pub_items.add(prefs::PublishProviderPref::Netlify.label());
+        let _ = pub_items.add(prefs::PublishProviderPref::GitHub.label());
+        let _ = pub_items.add(prefs::PublishProviderPref::Custom.label());
+
         return @ui {
             column {
                 hstack(key: "web:tabs") {
@@ -1382,7 +1476,7 @@ impl BrowserPane {
                     corner_radius: vocab::Corners::all(6.0f64),
                     on_click: this.on_toggle_dev_server)
                         .padding_edge(flex::Edge::Horizontal, 8.0f64)
-                        .padding_edge(flex::Edge::Vertical, 4.0f64)
+                        .height(24.0f64)
                         .set_background_color(style::chip())
                         .set_tooltip("Start or stop the managed local dev server")
                         .shrink(1.0f64)
@@ -1394,7 +1488,7 @@ impl BrowserPane {
                     corner_radius: vocab::Corners::all(6.0f64),
                     on_click: this.on_fix_build_error)
                         .padding_edge(flex::Edge::Horizontal, 8.0f64)
-                        .padding_edge(flex::Edge::Vertical, 4.0f64)
+                        .height(24.0f64)
                         .set_background_color(style::danger_wash())
                         .set_tooltip("Send dev-server build error straight to Grok")
                         .shrink(0.0f64)
@@ -1419,6 +1513,32 @@ impl BrowserPane {
                     size: 24.0f64, icon_size: 14.5f64,
                     color: style::muted(),
                     on_click: this.on_toggle_builder_mode)
+                    style::circle_icon(icons::description, "web:logs_btn",
+                    title: "Toggle dev-server logs drawer",
+                    size: 24.0f64, icon_size: 14.5f64,
+                    color: style::muted(),
+                    on_click: this.on_toggle_logs)
+                    style::circle_icon(icons::keep, "web:pin_btn",
+                    title: "Pin as local app on Home",
+                    size: 24.0f64, icon_size: 14.5f64,
+                    color: style::muted(),
+                    on_click: this.on_toggle_pin_app)
+                    text_button("Share", key: "web:share_btn",
+                    font_size: 11.0f64,
+                    font_weight: vocab::FontWeight::Medium,
+                    text_color: style::ink(),
+                    bordered: false,
+                    corner_radius: vocab::Corners::all(6.0f64),
+                    on_click: this.on_toggle_share)
+                        .padding_edge(flex::Edge::Horizontal, 8.0f64)
+                        .height(24.0f64)
+                        .set_background_color(style::chip())
+                        .set_tooltip("Share live local preview via Cloudflare Quick Tunnel (cloudflared)")
+                        .shrink(0.0f64)
+                    hstack(key: "web:pub_target_wrap") {
+                        style::picker_chip("web:pub_target", "", on_changed: this.on_pub_target_changed, items: pub_items, height: 24.0f64)
+                    }
+                    .shrink(0.0f64)
                     text_button("Publish", key: "web:publish_btn",
                     font_size: 11.0f64,
                     font_weight: vocab::FontWeight::Semibold,
@@ -1427,9 +1547,9 @@ impl BrowserPane {
                     corner_radius: vocab::Corners::all(6.0f64),
                     on_click: this.on_publish)
                         .padding_edge(flex::Edge::Horizontal, 9.0f64)
-                        .padding_edge(flex::Edge::Vertical, 4.0f64)
+                        .height(24.0f64)
                         .set_background_color(style::lime())
-                        .set_tooltip("Build and publish live via Wrangler, Vercel, or Netlify CLI")
+                        .set_tooltip("Build and publish to the selected destination (configure Custom in Settings ⌘,)")
                         .shrink(0.0f64)
                 }
                 .align(flex::Align::Center)
@@ -1437,6 +1557,55 @@ impl BrowserPane {
                     .height(34.0f64)
                     .shrink(0.0f64)
                     .padding_edge(flex::Edge::Horizontal, 10.0f64)
+
+                // Collapsible dev-server logs drawer
+                column(key: "web:logs_panel") {
+                    hstack {
+                        label("Dev server logs",
+                        font_size: 11.5f64,
+                        font_weight: vocab::FontWeight::Semibold,
+                        text_color: style::muted())
+                            .shrink(0.0f64)
+                        spacer().grow(1.0f64)
+                        text_button("Send to Grok", key: "web:logs_send",
+                        font_size: 11.0f64,
+                        font_weight: vocab::FontWeight::Semibold,
+                        text_color: style::lime_text(),
+                        bordered: false,
+                        corner_radius: vocab::Corners::all(5.0f64),
+                        on_click: this.on_send_logs_to_grok)
+                            .padding_edge(flex::Edge::Horizontal, 7.0f64)
+                            .padding_edge(flex::Edge::Vertical, 3.0f64)
+                            .set_background_color(style::lime_wash())
+                            .shrink(0.0f64)
+                        style::circle_icon(icons::close, "web:logs_close",
+                        title: "Close logs",
+                        size: 20.0f64, icon_size: 12.5f64,
+                        color: style::muted(),
+                        on_click: this.on_toggle_logs)
+                    }
+                    .align(flex::Align::Center)
+                        .gap(8.0f64)
+                    scroll(key: "web:logs_scroll") {
+                        label("No dev server output yet.", key: "web:logs_body",
+                        font_family: ftheme::MONOSPACE,
+                        font_size: 11.0f64,
+                        font_scales: false,
+                        text_color: style::ink(),
+                        line_break: vocab::LineBreak::WordWrap,
+                        selectable: true)
+                            .padding(6.0f64)
+                    }
+                    .height(126.0f64)
+                        .shrink(0.0f64)
+                        .set_background_color(style::canvas())
+                        .set_corner_radius(vocab::Corners::all(6.0f64))
+                }
+                .gap(6.0f64)
+                    .shrink(0.0f64)
+                    .padding_edge(flex::Edge::Horizontal, 12.0f64)
+                    .padding_edge(flex::Edge::Vertical, 8.0f64)
+                    .set_background_color(style::card())
 
                 hstack(key: "web:pub_bar") {
                     style::dot(7.0f64, style::ok_green())
@@ -1625,8 +1794,10 @@ impl BrowserPane {
         _ensure_state();
         _STATE.mounted = true;
         this.persist_sub = events::on(EV_BROWSER_PERSIST_CHANGED, this.on_persist_changed_ev);
+        this.pub_pref_sub = events::on(prefs::EV_PUBLISH_PROVIDER_CHANGED, this.on_pub_pref_changed_ev);
         this.dev_sub = dev_server::watch(this.on_dev_server_changed);
         this.pub_sub = app_builder::watch_publish(this.on_publish_done);
+        this.tun_sub = app_builder::watch_tunnel(this.on_tunnel_changed);
         var i: usize = 0 as usize;
         while i < _STATE.tabs.count() {
             if let option::Option::Some(tp) = _STATE.tabs.at_ptr(i) {
@@ -1637,6 +1808,7 @@ impl BrowserPane {
         _ensure_all_tab_views();
         _sync_address_bar();
         _sync_view();
+        _maybe_autoload_active_dev_server();
         _schedule_poll_tick();
     }
 
@@ -1646,15 +1818,31 @@ impl BrowserPane {
         _STATE.pick_mode = false;
         _STATE.poll_timer.cancel();
         this.persist_sub = events::Subscription::none();
+        this.pub_pref_sub = events::Subscription::none();
         this.dev_sub = events::SignalSubscription[dev_server::DevServerChange]::none();
         this.pub_sub = events::SignalSubscription[u64]::none();
+        this.tun_sub = events::SignalSubscription[u64]::none();
     }
 
     fn on_dev_server_changed(ref this, ev: dev_server::DevServerChange) {
-        if ev.url_changed {
-            let u: text::Text = dev_server::current_url();
+        _ensure_state();
+        if ev.url_changed && (ev.cwd.is_empty() || ev.cwd.equals(_STATE.active_cwd.view())) {
+            let u: text::Text = dev_server::url_for(_STATE.active_cwd.view());
             if !u.is_empty() {
-                open_in_browser(u.view());
+                var already_open: bool = false;
+                var ti: usize = 0 as usize;
+                while ti < _STATE.tabs.count() {
+                    if let option::Option::Some(tp) = _STATE.tabs.at_ptr(ti) {
+                        if _same_url((*tp).url.view(), u.view()) {
+                            already_open = true;
+                            break;
+                        }
+                    }
+                    ti = ti +% (1 as usize);
+                }
+                if !already_open {
+                    open_in_browser(u.view());
+                }
             }
         }
         _sync_builder_bar();
@@ -1663,6 +1851,9 @@ impl BrowserPane {
     fn on_publish_done(ref this, _ep: u64) {
         _ensure_state();
         let res: app_builder::PublishOutcome = app_builder::last_publish_outcome();
+        if !res.cwd.is_empty() {
+            _STATE.publish_banner_cwd = res.cwd.clone();
+        }
         _STATE.publish_banner = res.message.clone();
         _STATE.publish_live_url = res.url.clone();
         if res.ok && !res.url.is_empty() {
@@ -1672,25 +1863,75 @@ impl BrowserPane {
         _sync_builder_bar();
     }
 
+    fn on_tunnel_changed(ref this, _ep: u64) {
+        _ensure_state();
+        let t_cwd: text::Text = app_builder::share_tunnel_cwd();
+        if !t_cwd.is_empty() {
+            _STATE.publish_banner_cwd = t_cwd;
+        }
+        let u: text::Text = app_builder::share_tunnel_url();
+        let err: text::Text = app_builder::share_tunnel_error();
+        if !u.is_empty() {
+            let _ok: bool = runtime::copy_text(u.view());
+            _STATE.publish_live_url = u.clone();
+            _STATE.publish_banner = "Shared tunnel live at ${u.view()} (copied!)";
+        } else if !err.is_empty() {
+            _STATE.publish_live_url = text::from_str("");
+            _STATE.publish_banner = err;
+        }
+        _sync_builder_bar();
+    }
+
+    fn on_toggle_logs(ref this, _sender: *u8) -> bool {
+        _ensure_state();
+        _STATE.logs_open = !_STATE.logs_open;
+        _sync_builder_bar();
+        return true;
+    }
+
+    fn on_send_logs_to_grok(ref this, _sender: *u8) {
+        _ensure_state();
+        let logs: text::Text = dev_server::recent_logs_for(_STATE.active_cwd.view(), max_lines: 40 as usize);
+        if logs.is_empty() { return; }
+        let msg: text::Text = "Here are the recent dev server logs:\n```\n${logs.view()}\n```\n";
+        _emit_to_composer(msg.view());
+    }
+
+    fn on_toggle_pin_app(ref this, _sender: *u8) -> bool {
+        _ensure_state();
+        let cwd: text::Text = _STATE.active_cwd.clone();
+        if !cwd.is_empty() {
+            let _ = ui_state::toggle_pinned_app(cwd.view());
+            _sync_builder_bar();
+        }
+        return true;
+    }
+
+    fn on_toggle_share(ref this, _sender: *u8) {
+        _ensure_state();
+        trigger_share_for_cwd(_STATE.active_cwd.view());
+    }
+
     fn on_toggle_dev_server(ref this, _sender: *u8) {
         _ensure_state();
-        let st: dev_server::ServerStatus = dev_server::status();
+        let cwd: text::Text = _STATE.active_cwd.clone();
+        if cwd.is_empty() { return; }
+        let st: dev_server::ServerStatus = dev_server::status_for(cwd.view());
         if st == dev_server::ServerStatus::Running || st == dev_server::ServerStatus::Starting || st == dev_server::ServerStatus::Installing {
-            dev_server::stop();
+            dev_server::stop_for_project(cwd.view());
         } else {
-            let cwd: text::Text = _STATE.active_cwd.clone();
-            if !cwd.is_empty() {
-                dev_server::start_for_project(cwd.view());
-            }
+            dev_server::start_for_project(cwd.view());
         }
         _sync_builder_bar();
     }
 
     fn on_fix_build_error(ref this, _sender: *u8) {
-        let err: text::Text = dev_server::build_error();
+        _ensure_state();
+        let cwd: text::Text = _STATE.active_cwd.clone();
+        let err: text::Text = dev_server::build_error_for(cwd.view());
         if err.is_empty() { return; }
         let msg: text::Text = "Fix this dev-server build error:\n```\n${err.view()}\n```\n";
-        dev_server::clear_build_error();
+        dev_server::clear_build_error_for(cwd.view());
         _emit_to_composer(msg.view());
         _sync_builder_bar();
     }
@@ -1727,7 +1968,7 @@ impl BrowserPane {
         panels::toggle_builder_mode();
         if panels::builder_mode() {
             let cwd: text::Text = _STATE.active_cwd.clone();
-            if !cwd.is_empty() && dev_server::status() == dev_server::ServerStatus::Stopped {
+            if !cwd.is_empty() && dev_server::status_for(cwd.view()) == dev_server::ServerStatus::Stopped {
                 dev_server::start_for_project(cwd.view());
             }
         }
@@ -1735,14 +1976,20 @@ impl BrowserPane {
         return true;
     }
 
+    fn on_pub_pref_changed_ev(ref this, _name: str) {
+        _sync_builder_bar();
+    }
+
+    fn on_pub_target_changed(ref this, _sender: *u8) {
+        guard let option::Option::Some(pt) = m_popup::find("web:pub_target") else { return; };
+        let picked: prefs::PublishProviderPref = prefs::PublishProviderPref::from_index(pt.selected_index());
+        prefs::set_publish_provider(picked);
+        _sync_builder_bar();
+    }
+
     fn on_publish(ref this, _sender: *u8) {
         _ensure_state();
-        let cwd: text::Text = _STATE.active_cwd.clone();
-        if cwd.is_empty() { return; }
-        _STATE.publish_banner = text::from_str("Building & publishing…");
-        _STATE.publish_live_url = text::from_str("");
-        let _started: bool = app_builder::start_publish(cwd);
-        _sync_builder_bar();
+        trigger_publish_for_cwd(_STATE.active_cwd.view());
     }
 
     fn on_pub_open(ref this, _sender: *u8) {
@@ -1937,14 +2184,109 @@ fn set_foreground_session(session_id: str) {
     _STATE.foreground_session = text::from_str(session_id);
 }
 
+fn _maybe_autoload_active_dev_server() {
+    _ensure_state();
+    if !_STATE.mounted || _STATE.active_cwd.is_empty() { return; }
+    let u: text::Text = dev_server::url_for(_STATE.active_cwd.view());
+    if u.is_empty() { return; }
+    var ti: usize = 0 as usize;
+    while ti < _STATE.tabs.count() {
+        if let option::Option::Some(tp) = _STATE.tabs.at_ptr(ti) {
+            if _same_url((*tp).url.view(), u.view()) { return; }
+        }
+        ti = ti +% (1 as usize);
+    }
+    if _STATE.tabs.count() == (1 as usize) {
+        var blank_unowned: bool = false;
+        if let option::Option::Some(t0) = _STATE.tabs.at_ptr(0 as usize) {
+            blank_unowned = !(*t0).has_page && (*t0).owner_session.is_empty();
+        }
+        if blank_unowned {
+            _load_url_in_tab(0 as usize, u.view());
+        }
+    }
+}
+
 fn set_active_cwd(cwd: str) {
     _ensure_state();
     if !_STATE.active_cwd.equals(cwd) {
         _STATE.active_cwd = text::from_str(cwd);
         if _STATE.mounted {
             _sync_builder_bar();
+            _maybe_autoload_active_dev_server();
         }
     }
+}
+
+fn trigger_publish_for_cwd(cwd: str) {
+    _ensure_state();
+    if cwd.is_empty() || cwd.contains(".desk420/chats") { return; }
+    if app_builder::publish_in_flight() { return; }
+    let pref: prefs::PublishProviderPref = prefs::publish_provider();
+    if pref == prefs::PublishProviderPref::Unset {
+        _STATE.publish_banner = text::from_str("Select a publish host first (Cloudflare, Vercel, Netlify, GitHub, or Custom).");
+        _STATE.publish_live_url = text::from_str("");
+        _STATE.publish_banner_cwd = text::from_str(cwd);
+        if _STATE.mounted { _sync_builder_bar(); }
+        return;
+    }
+    let custom_cmd: text::Text = prefs::custom_publish_cmd();
+    if pref == prefs::PublishProviderPref::Custom && custom_cmd.view().trim().is_empty() {
+        _STATE.publish_banner = text::from_str("Configure your Custom publish command in Settings (⌘,) → Publishing.");
+        _STATE.publish_live_url = text::from_str("");
+        _STATE.publish_banner_cwd = text::from_str(cwd);
+        if _STATE.mounted { _sync_builder_bar(); }
+        return;
+    }
+    let prov: app_builder::DeployProvider = app_builder::DeployProvider::from_pref(pref);
+    _STATE.publish_banner = "Publishing to ${pref.label()}…";
+    _STATE.publish_live_url = text::from_str("");
+    _STATE.publish_banner_cwd = text::from_str(cwd);
+    let _started: bool = app_builder::start_publish(text::from_str(cwd), provider: prov, custom_cmd: custom_cmd);
+    if _STATE.mounted { _sync_builder_bar(); }
+}
+
+fn trigger_github_publish_for_cwd(cwd: str) {
+    _ensure_state();
+    if cwd.is_empty() || cwd.contains(".desk420/chats") { return; }
+    if app_builder::publish_in_flight() { return; }
+    _STATE.publish_banner = text::from_str("Publishing to GitHub Repo…");
+    _STATE.publish_live_url = text::from_str("");
+    _STATE.publish_banner_cwd = text::from_str(cwd);
+    let _started: bool = app_builder::start_publish(text::from_str(cwd), provider: app_builder::DeployProvider::GitHub);
+    if _STATE.mounted { _sync_builder_bar(); }
+}
+
+fn trigger_share_for_cwd(cwd: str) {
+    _ensure_state();
+    if cwd.is_empty() { return; }
+    let ds_url: text::Text = dev_server::url_for(cwd);
+    let tun_matches: bool = !ds_url.is_empty() && _same_url(app_builder::share_tunnel_target_url().view(), ds_url.view());
+    if tun_matches && (app_builder::share_tunnel_running() || app_builder::share_tunnel_starting()) {
+        app_builder::stop_share_tunnel();
+        _STATE.publish_banner = text::from_str("Share tunnel stopped.");
+        _STATE.publish_live_url = text::from_str("");
+        _STATE.publish_banner_cwd = text::from_str(cwd);
+        if _STATE.mounted { _sync_builder_bar(); }
+        return;
+    }
+    if ds_url.is_empty() {
+        if dev_server::detect_server_kind(cwd) != dev_server::ServerKind::None {
+            dev_server::start_for_project(cwd);
+            _STATE.publish_banner = text::from_str("Starting local preview server — click Share once live.");
+        } else {
+            _STATE.publish_banner = text::from_str("Start a local dev server before opening a Share tunnel.");
+        }
+        _STATE.publish_live_url = text::from_str("");
+        _STATE.publish_banner_cwd = text::from_str(cwd);
+        if _STATE.mounted { _sync_builder_bar(); }
+        return;
+    }
+    _STATE.publish_banner = text::from_str("Starting Cloudflare Quick Tunnel…");
+    _STATE.publish_live_url = text::from_str("");
+    _STATE.publish_banner_cwd = text::from_str(cwd);
+    app_builder::start_share_tunnel(ds_url.view(), cwd: cwd);
+    if _STATE.mounted { _sync_builder_bar(); }
 }
 
 fn _is_foreground_session(session_id: str) -> bool {
@@ -2022,6 +2364,74 @@ fn show_for_agent(session_id: str) {
     }
 }
 
+fn _strip_trailing_slash(u: str) -> str {
+    var out: str = u.trim();
+    while out.has_suffix("/") && out.count() > (1 as usize) {
+        if let option::Option::Some(sub) = out.slice(from: 0 as usize, to: out.count() -% (1 as usize)) {
+            out = sub;
+        } else {
+            break;
+        }
+    }
+    return out;
+}
+
+fn _canonical_loopback_url(u: str) -> text::Text {
+    let norm: text::Text = normalize_url(u);
+    if norm.is_empty() { return text::from_str(""); }
+    let s: str = _strip_trailing_slash(norm.view());
+    if s == "http://localhost" { return text::from_str("http://127.0.0.1"); }
+    if s.has_prefix("http://localhost:") || s.has_prefix("http://localhost/") {
+        if let option::Option::Some(rest) = s.slice(from: 16 as usize, to: s.count()) {
+            return "http://127.0.0.1${rest}";
+        }
+    }
+    if s == "https://localhost" { return text::from_str("https://127.0.0.1"); }
+    if s.has_prefix("https://localhost:") || s.has_prefix("https://localhost/") {
+        if let option::Option::Some(rest) = s.slice(from: 17 as usize, to: s.count()) {
+            return "https://127.0.0.1${rest}";
+        }
+    }
+    return text::from_str(s);
+}
+
+fn _same_url(a: str, b: str) -> bool {
+    let ca: text::Text = _canonical_loopback_url(a);
+    let cb: text::Text = _canonical_loopback_url(b);
+    if ca.is_empty() || cb.is_empty() { return false; }
+    return ca.equals(cb.view());
+}
+
+// Clear active agent-driving state and HUD overlay on all tabs owned by `session_id`
+// when a turn finishes or errors so the "Grok is driving" banner does not stick.
+fn agent_finish_session(session_id: str) {
+    _ensure_state();
+    if session_id.is_empty() { return; }
+    var changed: bool = false;
+    var i: usize = 0 as usize;
+    while i < _STATE.tabs.count() {
+        var clear_tid: u64 = 0 as u64;
+        if let option::Option::Some(tp) = _STATE.tabs.at_ptr(i) {
+            if (*tp).owner_session.equals(session_id) && ((*tp).agent_driving || !(*tp).agent_activity.is_empty()) {
+                (*tp).agent_driving = false;
+                (*tp).agent_activity = text::from_str("");
+                clear_tid = (*tp).id;
+                changed = true;
+            }
+        }
+        if clear_tid != (0 as u64) {
+            let wk: text::Text = _web_key(clear_tid);
+            if let option::Option::Some(w) = m_web::find(wk.view()) {
+                web_driver::eval_js(w.node(), "if(window.__d420_hud)window.__d420_hud.clear();", _eval_noop, 0 as *u8);
+            }
+        }
+        i = i +% (1 as usize);
+    }
+    if changed {
+        _sync_view();
+    }
+}
+
 // Open `url` inside a tab owned exclusively by `session_id`. Returns "" on
 // success or a refusal reason if taken over or at tab capacity.
 fn agent_open_url(session_id: str, url: str, new_tab: bool = false) -> text::Text {
@@ -2040,6 +2450,36 @@ fn agent_open_url(session_id: str, url: str, new_tab: bool = false) -> text::Tex
                 }
                 (*tp).agent_driving = true;
             }
+            if foreground {
+                _show_browser_tab();
+                _STATE.active_tab = idx;
+            }
+            _load_url_in_tab(idx, url);
+            return text::from_str("");
+        }
+
+        // If an unowned tab (e.g. opened automatically by the dev server) is already
+        // showing this exact URL, claim it instead of spawning a duplicate tab.
+        var match_idx: option::Option[usize] = option::Option[usize]::None;
+        var match_id: u64 = 0 as u64;
+        var mi: usize = 0 as usize;
+        while mi < _STATE.tabs.count() {
+            if let option::Option::Some(tp) = _STATE.tabs.at_ptr(mi) {
+                if (*tp).owner_session.is_empty() && _same_url((*tp).url.view(), url) {
+                    match_idx = option::Option[usize]::Some(mi);
+                    match_id = (*tp).id;
+                    break;
+                }
+            }
+            mi = mi +% (1 as usize);
+        }
+        if let option::Option::Some(idx) = match_idx {
+            if let option::Option::Some(tp) = _STATE.tabs.at_ptr(idx) {
+                (*tp).owner_session = text::from_str(session_id);
+                (*tp).agent_driving = true;
+                (*tp).taken_over = false;
+            }
+            _set_session_focus(session_id, match_id);
             if foreground {
                 _show_browser_tab();
                 _STATE.active_tab = idx;
@@ -2277,6 +2717,9 @@ fn normalize_url_handles_schemes_localhost_and_ports() {
     assert normalize_url("   ").equals("");
     assert normalize_url("https://x.ai/grok").equals("https://x.ai/grok");
     assert normalize_url("http://localhost:8080").equals("http://localhost:8080");
+    assert _same_url("http://127.0.0.1:5173/", "http://localhost:5173");
+    assert _same_url("http://localhost:3000/app/", "http://127.0.0.1:3000/app");
+    assert !_same_url("http://localhost.evil.com", "http://127.0.0.1");
     assert normalize_url("localhost:3000").equals("http://localhost:3000");
     assert normalize_url("127.0.0.1:5173/app").equals("http://127.0.0.1:5173/app");
     assert normalize_url(":3000").equals("http://localhost:3000");
@@ -2389,9 +2832,11 @@ fn browser_history_records_dedups_persists_and_clears() {
 
 #[test]
 fn picked_element_prompt_formats_selector_dimensions_and_html() {
-    let raw: str = "{\"url\":\"http://localhost:3000\",\"selector\":\"#submit-btn\",\"tag\":\"button\",\"text\":\"Save\",\"width\":120,\"height\":38,\"html\":\"<button id=\\\"submit-btn\\\">Save</button>\"}";
+    let raw: str = "{\"url\":\"http://localhost:3000\",\"source\":\"src/components/Hero.tsx:42:8\",\"component\":\"Hero\",\"selector\":\"#submit-btn\",\"tag\":\"button\",\"text\":\"Save\",\"width\":120,\"height\":38,\"html\":\"<button id=\\\"submit-btn\\\">Save</button>\"}";
     let prompt: text::Text = format_picked_element_prompt(raw);
     assert prompt.contains("http://localhost:3000");
+    assert prompt.contains("src/components/Hero.tsx:42:8");
+    assert prompt.contains("<Hero>");
     assert prompt.contains("#submit-btn");
     assert prompt.contains("120×38px");
     assert prompt.contains("Save");

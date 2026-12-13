@@ -331,7 +331,8 @@ fn set_circle_icon(
 fn picker_chip(key: str, prefix: str,
 on_changed: fn(*u8, *u8) = props::no_handler,
 on_changed_ctx: *u8 = 0 as *u8,
-take items: vocab::TextList = vocab::TextList::new()) -> core::Node {
+take items: vocab::TextList = vocab::TextList::new(),
+height: f64 = 29.0f64) -> core::Node {
     let value_key: text::Text = "${key}:value";
     return @ui {
         container {
@@ -350,7 +351,7 @@ take items: vocab::TextList = vocab::TextList::new()) -> core::Node {
             .gap(4.0f64)
                 .align(flex::Align::Center)
                 .padding_edge(flex::Edge::Horizontal, 8.0f64)
-                .height(29.0f64)
+                .height(height)
                 .shrink(1.0f64)
                 .set_input_transparent(true)
             popup("", key: key, font_size: 12.5f64,

@@ -11,6 +11,7 @@
 //   exported as `$BROWSER` so both Desk420 and `grok agent stdio` sign-in open
 //   in the chosen browser immediately without restarting the engine.
 
+import "events/events" as events;
 import "json/json" as json;
 import "stdlib/env" as env;
 import "stdlib/fs" as fs;
@@ -297,6 +298,81 @@ impl AgentAccessPref {
     }
 }
 
+const EV_PUBLISH_PROVIDER_CHANGED: str = "desk420.prefs.publish_provider_changed";
+
+enum PublishProviderPref {
+    Unset,
+    Cloudflare,
+    Vercel,
+    Netlify,
+    GitHub,
+    Custom,
+}
+
+impl PublishProviderPref {
+    fn to_index(this) -> i64 {
+        return match this {
+            PublishProviderPref::Unset => 0 as i64,
+            PublishProviderPref::Cloudflare => 1 as i64,
+            PublishProviderPref::Vercel => 2 as i64,
+            PublishProviderPref::Netlify => 3 as i64,
+            PublishProviderPref::GitHub => 4 as i64,
+            PublishProviderPref::Custom => 5 as i64,
+        };
+    }
+
+    fn from_index(i: i64) -> PublishProviderPref {
+        if i == (1 as i64) { return PublishProviderPref::Cloudflare; }
+        if i == (2 as i64) { return PublishProviderPref::Vercel; }
+        if i == (3 as i64) { return PublishProviderPref::Netlify; }
+        if i == (4 as i64) { return PublishProviderPref::GitHub; }
+        if i == (5 as i64) { return PublishProviderPref::Custom; }
+        return PublishProviderPref::Unset;
+    }
+
+    fn word(this) -> str {
+        return match this {
+            PublishProviderPref::Unset => "unset",
+            PublishProviderPref::Cloudflare => "cloudflare",
+            PublishProviderPref::Vercel => "vercel",
+            PublishProviderPref::Netlify => "netlify",
+            PublishProviderPref::GitHub => "github",
+            PublishProviderPref::Custom => "custom",
+        };
+    }
+
+    fn from_word(w: str) -> PublishProviderPref {
+        if w == "cloudflare" { return PublishProviderPref::Cloudflare; }
+        if w == "vercel" { return PublishProviderPref::Vercel; }
+        if w == "netlify" { return PublishProviderPref::Netlify; }
+        if w == "github" { return PublishProviderPref::GitHub; }
+        if w == "custom" { return PublishProviderPref::Custom; }
+        return PublishProviderPref::Unset;
+    }
+
+    fn label(this) -> str {
+        return match this {
+            PublishProviderPref::Unset => "Not selected",
+            PublishProviderPref::Cloudflare => "Cloudflare Pages",
+            PublishProviderPref::Vercel => "Vercel",
+            PublishProviderPref::Netlify => "Netlify",
+            PublishProviderPref::GitHub => "GitHub Repo",
+            PublishProviderPref::Custom => "Custom command",
+        };
+    }
+
+    fn short_label(this) -> str {
+        return match this {
+            PublishProviderPref::Unset => "Select host…",
+            PublishProviderPref::Cloudflare => "Cloudflare",
+            PublishProviderPref::Vercel => "Vercel",
+            PublishProviderPref::Netlify => "Netlify",
+            PublishProviderPref::GitHub => "GitHub",
+            PublishProviderPref::Custom => "Custom",
+        };
+    }
+}
+
 static _LIVE: bool = false;
 static _APPEARANCE: AppearancePref = #zero::[AppearancePref]();   // System — the first variant
 static _BROWSER: BrowserPref = #zero::[BrowserPref]();            // System — the first variant
@@ -305,6 +381,8 @@ static _SEND_KEY: SendKeyPref = #zero::[SendKeyPref]();           // Return — 
 static _EXPAND_THINKING: bool = false;
 static _BROWSER_PERSIST: bool = false;
 static _AGENT_ACCESS: AgentAccessPref = #zero::[AgentAccessPref](); // initialized in _ensure() -> Ask by default
+static _PUBLISH_PROVIDER: PublishProviderPref = #zero::[PublishProviderPref](); // Unset by default
+static _CUSTOM_PUBLISH_CMD: text::Text = #zero::[text::Text]();
 static _CUSTOM_ALLOWLIST: text::Text = #zero::[text::Text]();
 static _PATH: text::Text = #zero::[text::Text]();
 
@@ -338,6 +416,8 @@ struct Prefs {
     expand_thinking: bool,
     browser_persist: bool,
     agent_access: AgentAccessPref,
+    publish_provider: PublishProviderPref,
+    custom_publish_cmd: text::Text,
     custom_allowlist: text::Text,
 }
 
@@ -351,6 +431,8 @@ impl Prefs {
             expand_thinking: false,
             browser_persist: false,
             agent_access: AgentAccessPref::Ask,
+            publish_provider: PublishProviderPref::Unset,
+            custom_publish_cmd: text::from_str(""),
             custom_allowlist: text::from_str(""),
         };
     }
@@ -369,6 +451,8 @@ fn parse_prefs(raw: str) -> Prefs {
         expand_thinking: root.field_bool("expand_thinking", false),
         browser_persist: root.field_bool("browser_persist", false),
         agent_access: AgentAccessPref::from_word(root.field_str("agent_access", "").view()),
+        publish_provider: PublishProviderPref::from_word(root.field_str("publish_provider", "").view()),
+        custom_publish_cmd: root.field_str("custom_publish_cmd", ""),
         custom_allowlist: root.field_str("custom_allowlist", ""),
     };
 }
@@ -386,6 +470,8 @@ fn _ensure() {
     _EXPAND_THINKING = loaded.expand_thinking;
     _BROWSER_PERSIST = loaded.browser_persist;
     _AGENT_ACCESS = loaded.agent_access;
+    _PUBLISH_PROVIDER = loaded.publish_provider;
+    _CUSTOM_PUBLISH_CMD = loaded.custom_publish_cmd.clone();
     _CUSTOM_ALLOWLIST = loaded.custom_allowlist.clone();
 }
 
@@ -396,7 +482,7 @@ fn _read(p: str) -> text::Text {
     };
 }
 
-fn render(a: AppearancePref, b: BrowserPref = BrowserPref::System, sk: SendKeyPref = SendKeyPref::Return, expand_think: bool = false, access: AgentAccessPref = AgentAccessPref::Ask, ed: EditorPref = EditorPref::System, extra_allow: str = "", browser_persist: bool = false) -> text::Text {
+fn render(a: AppearancePref, b: BrowserPref = BrowserPref::System, sk: SendKeyPref = SendKeyPref::Return, expand_think: bool = false, access: AgentAccessPref = AgentAccessPref::Ask, ed: EditorPref = EditorPref::System, extra_allow: str = "", browser_persist: bool = false, pub_prov: PublishProviderPref = PublishProviderPref::Unset, pub_cmd: str = "") -> text::Text {
     var m: vec::Vec[json::Member] = vec::new::[json::Member]();
     let _ = m.append(json::Member::new("appearance", json::Value::text(a.word())));
     let _ = m.append(json::Member::new("browser", json::Value::text(b.word())));
@@ -405,6 +491,8 @@ fn render(a: AppearancePref, b: BrowserPref = BrowserPref::System, sk: SendKeyPr
     let _ = m.append(json::Member::new("expand_thinking", json::Value::boolean(expand_think)));
     let _ = m.append(json::Member::new("browser_persist", json::Value::boolean(browser_persist)));
     let _ = m.append(json::Member::new("agent_access", json::Value::text(access.word())));
+    let _ = m.append(json::Member::new("publish_provider", json::Value::text(pub_prov.word())));
+    let _ = m.append(json::Member::new("custom_publish_cmd", json::Value::text(pub_cmd)));
     let _ = m.append(json::Member::new("custom_allowlist", json::Value::text(extra_allow)));
     return json::Value::object(m).to_text();
 }
@@ -412,8 +500,33 @@ fn render(a: AppearancePref, b: BrowserPref = BrowserPref::System, sk: SendKeyPr
 fn _save() {
     let dir: str = path::parent(_PATH.view());
     if dir != "" { let _ = fs::create_dir_all(dir); }
-    let body: text::Text = render(_APPEARANCE, _BROWSER, _SEND_KEY, _EXPAND_THINKING, _AGENT_ACCESS, _EDITOR, _CUSTOM_ALLOWLIST.view(), _BROWSER_PERSIST);
+    let body: text::Text = render(_APPEARANCE, _BROWSER, _SEND_KEY, _EXPAND_THINKING, _AGENT_ACCESS, _EDITOR, _CUSTOM_ALLOWLIST.view(), _BROWSER_PERSIST, _PUBLISH_PROVIDER, _CUSTOM_PUBLISH_CMD.view());
     let _ = fs::write_string(_PATH.view(), body.view());
+}
+
+fn publish_provider() -> PublishProviderPref {
+    _ensure();
+    return _PUBLISH_PROVIDER;
+}
+
+fn set_publish_provider(p: PublishProviderPref) {
+    _ensure();
+    if _PUBLISH_PROVIDER == p { return; }
+    _PUBLISH_PROVIDER = p;
+    _save();
+    events::emit(EV_PUBLISH_PROVIDER_CHANGED);
+}
+
+fn custom_publish_cmd() -> text::Text {
+    _ensure();
+    return _CUSTOM_PUBLISH_CMD.clone();
+}
+
+fn set_custom_publish_cmd(raw: str) {
+    _ensure();
+    _CUSTOM_PUBLISH_CMD = text::from_str(raw.trim());
+    _save();
+    events::emit(EV_PUBLISH_PROVIDER_CHANGED);
 }
 
 fn custom_allowlist() -> text::Text {
@@ -635,13 +748,17 @@ fn send_key_and_expand_thinking_round_trip_with_defaults() {
     assert !empty.expand_thinking;
     assert !empty.browser_persist;
     assert empty.agent_access == AgentAccessPref::Ask;
+    assert empty.publish_provider == PublishProviderPref::Unset;
     assert parse_prefs("{\"agent_access\":\"bogus\"}").agent_access == AgentAccessPref::Ask;
-    let saved: text::Text = render(AppearancePref::System, BrowserPref::System, SendKeyPref::CmdReturn, true, AgentAccessPref::Open, browser_persist: true);
+    let saved: text::Text = render(AppearancePref::System, BrowserPref::System, SendKeyPref::CmdReturn, true, AgentAccessPref::Open, browser_persist: true, pub_prov: PublishProviderPref::Custom, pub_cmd: "fly deploy");
     let p: Prefs = parse_prefs(saved.view());
     assert p.send_key == SendKeyPref::CmdReturn;
     assert p.expand_thinking;
     assert p.browser_persist;
     assert p.agent_access == AgentAccessPref::Open;
+    assert p.publish_provider == PublishProviderPref::Custom;
+    assert p.custom_publish_cmd.equals("fly deploy");
+    assert PublishProviderPref::from_index(PublishProviderPref::Custom.to_index()) == PublishProviderPref::Custom;
     assert SendKeyPref::from_index(SendKeyPref::CmdReturn.to_index()) == SendKeyPref::CmdReturn;
     assert AgentAccessPref::from_index(AgentAccessPref::Off.to_index()) == AgentAccessPref::Off;
 }

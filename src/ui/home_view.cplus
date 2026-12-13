@@ -27,7 +27,9 @@ import "facet/theme" as ftheme;
 import "facet/vocabulary" as vocab;
 import "facet_runtime/runtime" as runtime;
 import "flex_layout/flex_layout" as flex;
+import "stdlib/fs" as fs;
 import "stdlib/option" as option;
+import "stdlib/path" as path;
 import "stdlib/process" as process;
 import "stdlib/result" as result;
 import "stdlib/text" as text;
@@ -43,7 +45,9 @@ import "../store/account" as account;
 import "../store/conversation" as conversation;
 import "../store/prefs" as prefs;
 import "../store/sessions" as sessions;
+import "../store/ui_state" as ui_state;
 import "./attachments" as attachments;
+import "./chat_screen" as chat_screen;
 import "./composer_popup" as composer_popup;
 import "./panels" as panels;
 import "./pickers" as pickers;
@@ -170,6 +174,8 @@ struct HomeView {
     composer_has_text: bool,
     compare_2x: bool,
     app_builder_mode: bool,
+    app_template: app_builder::AppTemplate,
+    pinned_paths: vec::Vec[text::Text],
     sessions_sub: events::SignalSubscription[sessions::SessionsChange],
     status_sub: events::SignalSubscription[engine::EngineStateEvent],
     account_sub: events::SignalSubscription[account::AccountChange],
@@ -178,6 +184,7 @@ struct HomeView {
     paste_img_sub: events::Subscription,
     compare_sub: events::Subscription,
     app_mode_sub: events::Subscription,
+    pinned_sub: events::Subscription,
 }
 
 impl HomeView {
@@ -194,6 +201,8 @@ impl HomeView {
             composer_has_text: false,
             compare_2x: false,
             app_builder_mode: false,
+            app_template: app_builder::AppTemplate::ReactVite,
+            pinned_paths: vec::new::[text::Text](),
             sessions_sub: events::SignalSubscription[sessions::SessionsChange]::none(),
             status_sub: events::SignalSubscription[engine::EngineStateEvent]::none(),
             account_sub: events::SignalSubscription[account::AccountChange]::none(),
@@ -202,6 +211,7 @@ impl HomeView {
             paste_img_sub: events::Subscription::none(),
             compare_sub: events::Subscription::none(),
             app_mode_sub: events::Subscription::none(),
+            pinned_sub: events::Subscription::none(),
         };
     }
 
@@ -319,6 +329,38 @@ impl HomeView {
             let _c: m_collection::Collection = c.set_count(pc);
         }
         style::show("home:projects_section", pc > (0 as usize));
+        this._sync_pinned_apps();
+    }
+
+    fn _sync_pinned_apps(ref this) {
+        let raw: vec::Vec[text::Text] = ui_state::pinned_apps();
+        this.pinned_paths.remove_all();
+        var r: usize = 0 as usize;
+        while r < raw.count() {
+            if let option::Option::Some(pp) = raw.at_ptr(r) {
+                if fs::is_dir((*pp).view()) {
+                    let _ = this.pinned_paths.append((*pp).clone());
+                }
+            }
+            r = r +% (1 as usize);
+        }
+        let n: usize = this.pinned_paths.count();
+        style::show("home:pinned_section", n > (0 as usize));
+        var i: usize = 0 as usize;
+        while i < (6 as usize) {
+            let rk: text::Text = "home:pinned:${i}";
+            let lk: text::Text = "home:pinned_lbl:${i}";
+            if i < n {
+                if let option::Option::Some(pp) = this.pinned_paths.at_ptr(i) {
+                    let fname: str = path::file_name((*pp).view());
+                    style::set_label(lk.view(), if fname != "" { fname } else { (*pp).view() });
+                }
+                style::show(rk.view(), true);
+            } else {
+                style::show(rk.view(), false);
+            }
+            i = i +% (1 as usize);
+        }
     }
 
     fn _sync_pickers(ref this) {
@@ -326,6 +368,14 @@ impl HomeView {
         this.effort_values = pickers::fill_config("home:effort", "reasoning_effort");
         this.project_paths = pickers::fill_project("home:cwd");
         pickers::fill_mode("home:mode");
+        if let option::Option::Some(tp) = m_popup::find("home:template") {
+            var items: vocab::TextList = vocab::TextList::new();
+            let _ = items.add(app_builder::AppTemplate::ReactVite.label());
+            let _ = items.add(app_builder::AppTemplate::FullStackSqlite.label());
+            let _ = items.add(app_builder::AppTemplate::InstantWeb.label());
+            let _tp: m_popup::Popup = tp.set_items(items).set_selected_index(this.app_template.to_index());
+        }
+        style::set_label("home:template:value", this.app_template.label());
     }
 
     fn _sync_engine(ref this) {
@@ -379,6 +429,10 @@ impl HomeView {
         if let option::Option::Some(an) = mount::find("home:app_btn") {
             core::set_background_color(an, if app_on { style::lime_wash() } else { style::chip() });
         }
+        style::show("home:cwd_wrap", !app_on);
+        style::show("home:mode_wrap", !app_on);
+        style::show("home:compare_btn", !app_on);
+        style::show("home:template_wrap", app_on);
         if let option::Option::Some(sb) = text_button::find("home:start") {
             let start_lbl: str = if app_on {
                 "Build App  →"
@@ -504,9 +558,6 @@ impl HomeView {
         let tile_key: text::Text = "home:project_tile:${index}";
         let wrap_key: text::Text = "home:project_wrap:${index}";
         let status_col: vocab::Color = if (*it).needs_you { style::ink() } else { style::muted() };
-        let is_left: bool = (index % (2 as usize)) == (0 as usize);
-        let pad_l: f64 = if is_left { 0.0f64 } else { 6.0f64 };
-        let pad_r: f64 = if is_left { 6.0f64 } else { 0.0f64 };
         let body: core::Node = @ui {
             column {
                 hstack {
@@ -549,8 +600,7 @@ impl HomeView {
                     .min_width(0.0f64)
                     .set_input_transparent(true)
             }
-            .padding_edge(flex::Edge::Left, pad_l)
-                .padding_edge(flex::Edge::Right, pad_r)
+            .padding_edge(flex::Edge::Horizontal, 6.0f64)
                 .padding_edge(flex::Edge::Bottom, 12.0f64)
                 .min_width(0.0f64)
         };
@@ -615,6 +665,57 @@ impl HomeView {
     fn on_mode_changed(ref this, _sender: *u8) {
         guard let option::Option::Some(p) = m_popup::find("home:mode") else { return; };
         engine::set_approval_mode(engine::ApprovalMode::from_index(p.selected_index()));
+    }
+
+    fn on_template_changed(ref this, _sender: *u8) {
+        guard let option::Option::Some(p) = m_popup::find("home:template") else { return; };
+        this.app_template = app_builder::AppTemplate::from_index(p.selected_index());
+        style::set_label("home:template:value", this.app_template.label());
+    }
+
+    fn on_pinned_changed_ev(ref this, _ev: str) {
+        this._sync_pinned_apps();
+    }
+
+    fn on_launch_pinned_app(ref this, sender: *u8) -> bool {
+        let k: text::Text = component::key_of(sender);
+        let kv: str = k.view();
+        if !kv.has_prefix("home:pinned:") { return true; }
+        guard let option::Option::Some(rest) = kv.slice(from: 12 as usize, to: kv.count()) else { return true; };
+        guard let option::Option::Some(idx) = rest.to_i64() else { return true; };
+        if idx < (0 as i64) || (idx as usize) >= this.pinned_paths.count() { return true; }
+        guard let option::Option::Some(pp) = this.pinned_paths.at_ptr(idx as usize) else { return true; };
+        let app_path: text::Text = (*pp).clone();
+        if !fs::is_dir(app_path.view()) {
+            let _ = ui_state::toggle_pinned_app(app_path.view());
+            return true;
+        }
+        sessions::add_project(app_path.view());
+        sessions::set_selected_project(app_path.view());
+        // Open latest run in this app folder if one exists, otherwise start a fresh session.
+        var opened_sid: text::Text = text::from_str("");
+        var opened_title: text::Text = text::from_str("");
+        let rows: vec::Vec[sessions::SidebarRow] = sessions::visible_rows();
+        var ri: usize = 0 as usize;
+        while ri < rows.count() {
+            if let option::Option::Some(rp) = rows.at_ptr(ri) {
+                if (*rp).cwd.equals(app_path.view()) {
+                    opened_sid = (*rp).session_id.clone();
+                    opened_title = (*rp).title.clone();
+                    break;
+                }
+            }
+            ri = ri +% (1 as usize);
+        }
+        dev_server::start_for_project(app_path.view());
+        panels::set_builder_mode(true);
+        chat_screen::select_tab("browser");
+        if !opened_sid.is_empty() {
+            engine::load_session(opened_sid.view(), app_path.view(), title: opened_title.view());
+        } else {
+            engine::new_chat(cwd: app_path.view());
+        }
+        return true;
     }
 
     fn on_project_changed(ref this, _sender: *u8) {
@@ -717,12 +818,7 @@ impl HomeView {
             text::from_str(trimmed)
         };
         if this.app_builder_mode {
-            let low_p: text::Text = prompt_txt.lowercased();
-            let tmpl: app_builder::AppTemplate = if low_p.contains("react") || low_p.contains("vite") {
-                app_builder::AppTemplate::ReactVite
-            } else {
-                app_builder::AppTemplate::InstantWeb
-            };
+            let tmpl: app_builder::AppTemplate = this.app_template;
             let sc_res: result::Result[app_builder::ScaffoldedApp, text::Text] = app_builder::scaffold_app(prompt_txt.view(), tmpl);
             guard let result::Result::Ok(app) = sc_res else result::Result::Err(err_msg) {
                 runtime::alert("Could not create app", err_msg.view(), "OK");
@@ -740,6 +836,7 @@ impl HomeView {
             engine::set_approval_mode(engine::ApprovalMode::AutoApprove);
             dev_server::start_for_project(app.path.view());
             panels::set_builder_mode(true);
+            chat_screen::select_tab("browser");
             if has_files {
                 engine::send_prompt_with_attachments(prompt_txt.view(), this.files.take_all());
             } else {
@@ -777,6 +874,10 @@ impl HomeView {
             sessions::add_project(wt_a.path.view());
             sessions::add_project(wt_b.path.view());
             sessions::set_selected_project(wt_a.path.view());
+            if dev_server::detect_server_kind(wt_a.path.view()) != dev_server::ServerKind::None {
+                dev_server::start_for_project(wt_a.path.view());
+                dev_server::start_for_project(wt_b.path.view());
+            }
             let atts: vec::Vec[types::Attachment] = if has_files { this.files.take_all() } else { vec::new::[types::Attachment]() };
             engine::start_parallel_compare(wt_a.path.view(), wt_b.path.view(), prompt_txt.view(), atts);
             return;
@@ -885,6 +986,35 @@ impl HomeView {
         };
     }
 
+    fn _build_pinned_chip(ref this, idx: usize) -> core::Node {
+        let rk: text::Text = "home:pinned:${idx}";
+        let lk: text::Text = "home:pinned_lbl:${idx}";
+        return @ui {
+            hstack(key: rk.view()) {
+                symbol(icons::bolt, size: 13.5f64, color: style::lime_text())
+                    .shrink(0.0f64)
+                    .set_input_transparent(true)
+                label("", key: lk.view(),
+                font_size: 12.5f64,
+                font_weight: vocab::FontWeight::Medium,
+                text_color: style::ink(),
+                line_break: vocab::LineBreak::TailTruncation,
+                max_lines: 1 as i64)
+                    .max_width(140.0f64)
+                    .shrink(1.0f64)
+                    .set_input_transparent(true)
+            }
+            .height(30.0f64)
+                .align(flex::Align::Center)
+                .gap(6.0f64)
+                .padding_edge(flex::Edge::Horizontal, 11.0f64)
+                .set_background_color(style::lime_wash())
+                .set_corner_radius(vocab::Corners::all(8.0f64))
+                .set_tooltip("Launch pinned local app in Builder Preview")
+                .gesture(on_click: this.on_launch_pinned_app)
+        };
+    }
+
     fn _composer(ref this) -> core::Node {
         let body: core::Node = @ui {
             column {
@@ -910,10 +1040,16 @@ impl HomeView {
                     size: 30.0f64, icon_size: 18.0f64,
                     color: style::ink(),
                     on_click: this.on_attach_file)
-                    style::picker_chip("home:cwd", "Project", on_changed: this.on_project_changed)
+                    hstack(key: "home:cwd_wrap") {
+                        style::picker_chip("home:cwd", "Project", on_changed: this.on_project_changed)
+                    }
+                    .shrink(1.0f64)
                     style::picker_chip("home:model", "Model", on_changed: this.on_model_changed)
                     style::picker_chip("home:effort", "Effort", on_changed: this.on_effort_changed)
-                    style::picker_chip("home:mode", "Approvals", on_changed: this.on_mode_changed)
+                    hstack(key: "home:mode_wrap") {
+                        style::picker_chip("home:mode", "Approvals", on_changed: this.on_mode_changed)
+                    }
+                    .shrink(1.0f64)
                     text_button("Build App", key: "home:app_btn",
                     font_size: 12.0f64,
                     font_weight: vocab::FontWeight::Medium,
@@ -924,8 +1060,12 @@ impl HomeView {
                         .height(26.0f64)
                         .padding_edge(flex::Edge::Horizontal, 9.0f64)
                         .set_background_color(style::chip())
-                        .set_tooltip("Scaffold a fresh web app, start live preview, and open wide App Builder Mode")
+                        .set_tooltip("Scaffold a fresh local app, start live preview, and open wide App Builder Mode")
                         .shrink(0.0f64)
+                    hstack(key: "home:template_wrap") {
+                        style::picker_chip("home:template", "Template", on_changed: this.on_template_changed)
+                    }
+                    .shrink(0.0f64)
                     text_button("2× WT", key: "home:compare_btn",
                     font_size: 12.0f64,
                     font_weight: vocab::FontWeight::Medium,
@@ -1010,6 +1150,23 @@ impl HomeView: component::Component {
                     }
                     .gap(14.0f64)
                         .margin_edge(flex::Edge::Top, 18.0f64)
+
+                    column(key: "home:pinned_section") {
+                        style::caption("MY LOCAL APPS", accent: true)
+                        hstack {
+                            this._build_pinned_chip(0 as usize)
+                            this._build_pinned_chip(1 as usize)
+                            this._build_pinned_chip(2 as usize)
+                            this._build_pinned_chip(3 as usize)
+                            this._build_pinned_chip(4 as usize)
+                            this._build_pinned_chip(5 as usize)
+                            spacer().grow(1.0f64)
+                        }
+                        .align(flex::Align::Center)
+                            .gap(8.0f64)
+                    }
+                    .gap(10.0f64)
+                        .margin_edge(flex::Edge::Top, 14.0f64)
 
                     column(key: "home:projects_section") {
                         hstack {
@@ -1124,6 +1281,7 @@ impl HomeView: component::Lifecycle {
         this.paste_img_sub = events::on(EV_HOME_PASTE_IMAGE, this.on_paste_image_event);
         this.compare_sub = events::on(EV_HOME_COMPARE_ON, this.on_compare_on_event);
         this.app_mode_sub = events::on(EV_HOME_APP_MODE_ON, this.on_app_mode_on_event);
+        this.pinned_sub = events::on(ui_state::EV_PINNED_APPS_CHANGED, this.on_pinned_changed_ev);
         if let option::Option::Some(l) = m_list::find("home:needs") {
             let _l: m_list::List = l
                 .set_selection_mode(vocab::SelectionMode::None)

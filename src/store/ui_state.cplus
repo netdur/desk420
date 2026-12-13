@@ -9,6 +9,7 @@
 // and flushed immediately on discrete toggles and app background/close.
 // Corrupt or missing values degrade cleanly to safe defaults.
 
+import "events/events" as events;
 import "facet/services" as services;
 import "json/json" as json;
 import "stdlib/env" as env;
@@ -18,6 +19,8 @@ import "stdlib/path" as path;
 import "stdlib/result" as result;
 import "stdlib/text" as text;
 import "stdlib/vec" as vec;
+
+const EV_PINNED_APPS_CHANGED: str = "desk420.ui_state.pinned_apps_changed";
 
 struct UiSnapshot {
     has_window: bool,
@@ -35,6 +38,7 @@ struct UiSnapshot {
     last_session_id: text::Text,
     last_session_cwd: text::Text,
     last_session_title: text::Text,
+    pinned_apps: vec::Vec[text::Text],
 }
 
 impl UiSnapshot {
@@ -55,6 +59,7 @@ impl UiSnapshot {
             last_session_id: text::from_str(""),
             last_session_cwd: text::from_str(""),
             last_session_title: text::from_str(""),
+            pinned_apps: vec::new::[text::Text](),
         };
     }
 }
@@ -105,6 +110,22 @@ fn parse_ui_state(raw: str) -> UiSnapshot {
     out.last_session_id = root.field_str("last_session_id", "");
     out.last_session_cwd = root.field_str("last_session_cwd", "");
     out.last_session_title = root.field_str("last_session_title", "");
+    if let option::Option::Some(pa_v) = root.value(for_key: "pinned_apps") {
+        match pa_v {
+            json::Value::Array(arr) => {
+                var i: usize = 0 as usize;
+                while i < arr.count() && out.pinned_apps.count() < (24 as usize) {
+                    if let option::Option::Some(ip) = arr.at_ptr(i) {
+                        if let option::Option::Some(t) = (*ip).as_text() {
+                            if !t.is_empty() { let _ = out.pinned_apps.append(t); }
+                        }
+                    }
+                    i = i +% (1 as usize);
+                }
+            }
+            _ => {}
+        }
+    }
     return out;
 }
 
@@ -126,6 +147,15 @@ fn render_ui_state(s: UiSnapshot) -> text::Text {
     let _ = m.append(json::Member::new("last_session_id", json::Value::text(s.last_session_id.view())));
     let _ = m.append(json::Member::new("last_session_cwd", json::Value::text(s.last_session_cwd.view())));
     let _ = m.append(json::Member::new("last_session_title", json::Value::text(s.last_session_title.view())));
+    var pa_arr: vec::Vec[json::Value] = vec::new::[json::Value]();
+    var pi: usize = 0 as usize;
+    while pi < s.pinned_apps.count() {
+        if let option::Option::Some(pp) = s.pinned_apps.at_ptr(pi) {
+            let _ = pa_arr.append(json::Value::text((*pp).view()));
+        }
+        pi = pi +% (1 as usize);
+    }
+    let _ = m.append(json::Member::new("pinned_apps", json::Value::array(pa_arr)));
     return json::Value::object(m).to_text();
 }
 
@@ -199,6 +229,55 @@ fn terminal_mode_shell() -> bool { _ensure(); return _STATE.terminal_mode_shell;
 fn last_session_id() -> text::Text { _ensure(); return _STATE.last_session_id.clone(); }
 fn last_session_cwd() -> text::Text { _ensure(); return _STATE.last_session_cwd.clone(); }
 fn last_session_title() -> text::Text { _ensure(); return _STATE.last_session_title.clone(); }
+
+fn pinned_apps() -> vec::Vec[text::Text] {
+    _ensure();
+    var out: vec::Vec[text::Text] = vec::new::[text::Text]();
+    var i: usize = 0 as usize;
+    while i < _STATE.pinned_apps.count() {
+        if let option::Option::Some(pp) = _STATE.pinned_apps.at_ptr(i) {
+            let _ = out.append((*pp).clone());
+        }
+        i = i +% (1 as usize);
+    }
+    return out;
+}
+
+fn is_app_pinned(cwd: str) -> bool {
+    _ensure();
+    if cwd == "" { return false; }
+    var i: usize = 0 as usize;
+    while i < _STATE.pinned_apps.count() {
+        if let option::Option::Some(pp) = _STATE.pinned_apps.at_ptr(i) {
+            if (*pp).equals(cwd) { return true; }
+        }
+        i = i +% (1 as usize);
+    }
+    return false;
+}
+
+fn toggle_pinned_app(cwd: str) -> bool {
+    _ensure();
+    if cwd == "" { return false; }
+    var i: usize = 0 as usize;
+    while i < _STATE.pinned_apps.count() {
+        var matched: bool = false;
+        if let option::Option::Some(pp) = _STATE.pinned_apps.at_ptr(i) {
+            matched = (*pp).equals(cwd);
+        }
+        if matched {
+            let _ = _STATE.pinned_apps.remove(at: i);
+            save_now();
+            events::emit(EV_PINNED_APPS_CHANGED);
+            return false;
+        }
+        i = i +% (1 as usize);
+    }
+    let _ = _STATE.pinned_apps.append(text::from_str(cwd));
+    save_now();
+    events::emit(EV_PINNED_APPS_CHANGED);
+    return true;
+}
 
 // ---- writers ----------------------------------------------------------------
 
@@ -298,9 +377,11 @@ fn ui_state_round_trips_and_clamps_corrupt_values() {
     snap.last_session_id = text::from_str("sess-42");
     snap.last_session_cwd = text::from_str("/tmp/proj");
     snap.last_session_title = text::from_str("Build app");
+    let _ = snap.pinned_apps.append(text::from_str("/tmp/my-local-app"));
 
     let encoded: text::Text = render_ui_state(snap);
     let back: UiSnapshot = parse_ui_state(encoded.view());
+    assert back.pinned_apps.count() == (1 as usize);
     assert back.has_window;
     assert back.window_w > 1439.0f64 && back.window_w < 1441.0f64;
     assert back.sidebar_hidden;
